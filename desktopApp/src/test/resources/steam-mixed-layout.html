@@ -1,0 +1,60 @@
+<!doctype html><meta charset="utf-8"><title>Offer layout fixture</title>
+<style>
+  body { margin:20px; font: 14px Arial; background:#1b2838; color:white; }
+  article,.tab_row_item,.store_capsule {padding:8px; margin:4px auto; max-width:790px; position:relative; background:#303849}
+  h3 {margin:2px 0 8px; font-size:15px}
+  .game_purchase_action {position:absolute; right:6px; bottom:0; display:flex;}
+  .game_purchase_action_bg,.discount_block {display:flex; align-items:center; gap:4px; background:#151b23;}
+  .discount_prices {display:grid; padding:2px 5px}
+  .game_purchase_price,.current-price {padding:4px 5px}
+  .discount_original_price,del {text-decoration:line-through;color:#b8c2c8}
+  .discount_aria_label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  button {background:#487824;color:white;border:0;padding:7px;white-space:nowrap}
+  .discount_pct {padding:4px;color:#c5ed76}
+  article {min-height:44px}
+</style>
+<main>
+<article class="game_area_purchase_game"><h3>Base offer</h3>
+  <div class="game_purchase_action"><div class="game_purchase_action_bg" data-lane>
+    <div class="game_purchase_price">23 499₸</div><div class="btn_addtocart"><button>Buy</button></div>
+  </div></div>
+</article>
+<article class="game_area_purchase_game"><h3>Deluxe bundle</h3>
+  <div class="game_purchase_action">
+    <div class="game_purchase_action_bg"><div class="btn_packageinfo"><button>Bundle info</button></div></div>
+    <div class="game_purchase_action_bg" data-lane>
+      <div class="discount_block game_purchase_discount no_discount" data-price-final="2799900">
+        <div class="discount_prices"><div class="discount_final_price">27 999₸</div></div>
+      </div>
+      <div class="btn_addtocart"><button>Buy</button></div>
+    </div>
+  </div>
+</article>
+<article class="game_area_purchase_game"><h3>Discounted bundle / preorder</h3>
+  <div class="game_purchase_action"><div class="game_purchase_action_bg" data-lane>
+    <div class="discount_block">
+      <span class="discount_pct">−10%</span>
+      <div class="discount_prices" aria-hidden="true">
+        <div class="discount_original_price"><span>20 199₸</span></div>
+        <div class="discount_final_price"><span>18 179,00₸</span></div>
+      </div><span class="discount_aria_label">Normally 20 199₸, now 18 179,00₸</span>
+    </div>
+    <div class="btn_addtocart"><button>Buy</button></div>
+  </div></div>
+</article>
+<article class="game_area_purchase_game"><h3>Public subscription</h3>
+  <div class="game_purchase_action"><div class="game_purchase_action_bg" data-lane>
+    <div data-price-final="399900"><span>3 999</span><b>₸</b><span> / мес.</span></div>
+    <div class="btn_addtocart"><button>Buy</button></div>
+  </div></div>
+</article>
+<article class="game_area_dlc_row"><h3>DLC</h3><span class="game_area_dlc_price" data-lane>7 419₸</span></article>
+<article id="dlc_purchase_action" class="game_purchase_action game_purchase_action_bg" data-lane>
+  <div class="current-price"><span>18 200</span><span>₸</span></div><div class="btn_addtocart"><button>Buy all DLC</button></div>
+</article>
+<div class="store_capsule" data-lane>A special offer <span class="discount_final_price">3 398₸</span></div>
+<div class="tab_row_item">New release <div class="tab_item_price" data-lane><span>10 899,00</span><span>₸</span></div></div>
+<div class="tab_row_item">Top sellers <div class="tab_item_price" data-lane><del>8 940,00₸</del> <b>5 084,00₸</b></div></div>
+<div class="store_capsule"><div class="wallet_price">14 999₸</div><p class="product_description">25 000₸</p>
+  <p>6/4/2026</p><div class="discount_pct">80%</div><span class="discount_final_price" hidden>7 777₸</span></div>
+</main>

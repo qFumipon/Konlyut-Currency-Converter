@@ -1,0 +1,118 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Public store price fixtures</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:12px; color:#f2f5f8; background:#141f2b; font:14px Arial,sans-serif }
+  main { display:grid; gap:16px; max-width:860px; margin:auto }
+  main[hidden], [hidden] { display:none !important }
+  h2 { font-size:15px; margin:0 0 7px }
+  a { color:#bcd8f0; text-decoration:none }
+  article { background:#283947; padding:8px; position:relative }
+  .game_area_purchase_game { min-height:57px; margin-bottom:13px }
+  .game_purchase_action { position:absolute; inset-inline:8px; bottom:-10px; text-align:end; white-space:nowrap }
+  .game_purchase_action_bg { display:inline-block; height:34px; background:#080d12; padding:2px }
+  .game_purchase_price,.discount_block,.buy,.game_area_purchase_game_dropdown_panel { display:inline-block; vertical-align:middle }
+  .game_purchase_price { padding:0 8px; height:30px; line-height:30px }
+  .discount_block { display:inline-flex; align-items:center; background:#14202c }
+  .discount_prices { display:flex; flex-direction:column; align-items:flex-end; padding:2px 6px }
+  .discount_original_price,del { text-decoration:line-through; color:#9eafbc; font-size:11px }
+  .discount_final_price { font-size:14px }
+  .discount_pct { display:inline-block; flex:none; height:30px; line-height:30px; padding:0 6px; background:#4c6b22; color:#beee11; font-size:17px }
+  .buy { padding:7px; background:#54820d; border:0; color:white; white-space:nowrap }
+  .carousel { list-style:none; margin:0; padding:0; position:relative }
+  .carousel li[aria-hidden=true] { position:absolute; inset:0; opacity:0 }
+  .cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px }
+  .offer-frame { display:flex; flex-direction:column; align-items:flex-end; background:#263b50; min-width:0 }
+  .offer-frame a { width:100% }
+  .art { display:block; height:38px; width:100%; background:linear-gradient(112deg,#244561,#34717c); padding:10px }
+  .right-lane { align-self:flex-end; display:inline-flex; align-items:center; background:#111c28; color:#fff }
+  .right-lane > :last-child:not(.discount_block) { padding:3px 6px }
+  .right-lane .discount_pct { height:24px; line-height:24px; background:#a3cf48; color:#142000; font-size:13px }
+  .community_recommendation_capsule { text-align:end }
+  .community_recommendations_block { text-align:start; color:#a6bbc9 }
+  .game_area_purchase_game_dropdown_right_panel { position:absolute; right:8px; bottom:-10px; height:40px }
+  .game_area_purchase_game_dropdown_selection { float:inline-start; display:inline-block; line-height:30px; padding:0 6px }
+  .game_area_purchase_game_dropdown_panel { float:inline-start; background:#080d12 }
+  .game_area_purchase_game_dropdown_panel > span { padding:0 }
+  .offscreen { margin-top:660px }
+  .diagnostic-fixture .offscreen { height:800px }
+  aside { font-size:10px }
+  @media(max-width:500px) { .cards { gap:5px } .art { height:28px; padding:6px } }
+</style>
+<main>
+  <div>
+    <article class="game_area_purchase_game"><h2>Обычная покупка</h2>
+      <div class="game_purchase_action"><div class="game_purchase_action_bg" data-lane>
+        <div class="game_purchase_price">23 499₸</div><button class="buy btn_addtocart">В корзину</button>
+      </div></div>
+    </article>
+    <article class="game_area_purchase_game"><h2>Покупка со скидкой</h2>
+      <div class="game_purchase_action"><div class="game_purchase_action_bg" data-lane>
+        <div class="discount_block game_purchase_discount"><span class="discount_pct">−50%</span>
+          <div class="discount_prices" aria-hidden="true"><div class="discount_original_price">34 999₸</div><div class="discount_final_price">17 499₸</div></div>
+        </div><button class="buy btn_addtocart">В корзину</button>
+      </div></div>
+    </article>
+    <article class="game_area_purchase_game"><h2>Выбранное предложение</h2>
+      <div class="game_area_purchase_game_dropdown_right_panel"><div class="game_purchase_action_bg" data-lane>
+        <div class="game_area_purchase_game_dropdown_panel">
+          <div class="game_area_purchase_game_dropdown_selection" role="button" data-option="500"><span>Sample Points — 500 Points - 2 500₸</span> ▾</div>
+          <div class="game_area_purchase_game_dropdown_menu_container" hidden><span>1000 Points - 4 500₸</span></div>
+        </div><button class="buy btn_addtocart">В корзину</button>
+      </div></div>
+    </article>
+  </div>
+  <div><h2>Скидки и рекомендации</h2>
+    <div class="cards">
+      <ul class="carousel">
+        <li class="offer-frame">
+          <a href="/app/9211/game"><span class="art">Предложение дня</span></a>
+          <div class="right-lane" data-lane><div class="discount_block"><span class="discount_pct">−90%</span>
+            <div class="discount_prices"><div class="discount_original_price">8 399₸</div><div class="discount_final_price">839₸</div></div>
+          </div></div>
+        </li>
+        <li class="offer-frame" aria-hidden="true">
+          <a href="/app/9212/game"><span class="art">Другой слайд</span></a>
+          <div class="right-lane" data-lane><span class="final-price">2 730₸</span></div>
+        </li>
+      </ul>
+      <div class="offer-frame general_description" data-ds-appid="9213">
+        <a href="/app/9213/game"><span class="art">Акция посреди недели</span></a>
+        <div class="right-lane" data-lane><div class="discount_block"><span class="discount_pct">−30%</span>
+          <div class="discount_prices"><del>8 360₸</del><b>5 852₸</b></div></div></div>
+      </div>
+      <div class="offer-frame community_recommendation_capsule">
+        <a href="/app/9214/game"><span class="art">Сообщество рекомендует</span></a>
+        <div class="right-lane" data-lane><span class="discount_final_price">21 999₸</span></div>
+        <div class="community_recommendations_block"><span class="future-price">99 999₸</span></div>
+      </div>
+      <div class="offer-frame">
+        <a href="/app/9215/game"><span class="art">Рекомендации по тегу</span></a>
+        <div class="right-lane" data-lane><span><b>19 799</b><span>₸</span></span></div>
+      </div>
+    </div>
+  </div>
+  <div class="offer-frame" data-ds-appid="9217">
+    <a href="/app/9217/game"><span class="art">Большая карточка магазина</span></a>
+    <div class="right-lane" data-lane><span>59.99 USD</span></div>
+    <aside><span class="price_filter">3 000₸</span> · <span class="wallet_price">80 000₸</span></aside>
+    <p class="product_description">50 000₸</p><blockquote>70 000₸</blockquote>
+    <div style="width:12px;height:7px;overflow:hidden"><div class="discount_final_price" style="margin-left:60px">30 000₸</div></div>
+  </div>
+  <div class="offscreen offer-frame" data-ds-appid="9218">
+    <a href="/app/9218/game">Следующая карточка</a>
+    <div class="right-lane" data-lane><b>27 999₸</b></div>
+  </div>
+  <div class="dynamic" data-lane></div>
+</main>
+<div class="diagnostic-fixture">
+  <div class="diagnostic-visible"></div><div class="offscreen store_capsule"></div>
+</div>
+<script>
+  document.querySelector('.diagnostic-visible').innerHTML=Array.from({length:34},(_,i)=>
+    '<div style="display:inline-block;font-size:10px"><a href="/app/'+(1000+i)+'/fixture" class="discount_final_price">'+(1200+i)+'₸</a></div>').join(' ');
+  document.querySelector('.diagnostic-fixture .offscreen').innerHTML=
+    '<div class="discount_final_price">6 000₸</div>'.repeat(306)+
+    '<div class="unused-price">7 000₸</div>'.repeat(381);
+</script>

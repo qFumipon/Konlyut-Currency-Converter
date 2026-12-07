@@ -7,3 +7,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Konlyut-Currency-Converter"
 include(":app")
+include(":shared")
+include(":coreTest")
+include(":desktopApp")

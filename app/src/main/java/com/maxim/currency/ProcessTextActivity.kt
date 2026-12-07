@@ -51,7 +51,10 @@ class ProcessTextActivity : ComponentActivity() {
                 var amountIndex by rememberSaveable(submitted,matchIndex) {mutableStateOf<Int?>(null)}
                 val money=(parsed as? ParseResult.Success)?.money
                 var rememberChoice by rememberSaveable(submitted,matchIndex) {mutableStateOf(false)}
-                val remembered=money?.let {prefs.currencyPreferences[it.token]?.takeIf {code -> code in it.currencies}}
+                var allVariants by rememberSaveable(submitted,matchIndex) {mutableStateOf(false)}
+                var choiceConflict by rememberSaveable(submitted,matchIndex) {mutableStateOf(false)}
+                val remembered=money?.let {CurrencyPreferences.resolve(prefs.currencyPreferences,
+                    prefs.currencyPreferenceGroups,it.token,it.currencies,graph.catalog.aliases)}
                 val code=currency ?: money?.currencies?.singleOrNull() ?: remembered
                 val amount=money?.amounts?.let {amounts -> amountIndex?.let {amounts.getOrNull(it)} ?: amounts.singleOrNull()}
                 fun openMain() {
@@ -91,14 +94,37 @@ class ProcessTextActivity : ComponentActivity() {
                                 var query by rememberSaveable {mutableStateOf("")}
                                 Field(query,{query=it},tr("Найти валюту","Find currency"),Modifier.fillMaxWidth())
                                 if(money.currencies.size>1) Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(rememberChoice,{rememberChoice=it});Text(tr("Запомнить для этого обозначения","Remember this designation"),style=MaterialTheme.typography.bodySmall)}
+                                if(money.currencies.size>1 && rememberChoice) Row(verticalAlignment=Alignment.CenterVertically) {
+                                    Checkbox(allVariants,{allVariants=it})
+                                    Text(tr("Для всех вариантов обозначения","For all related forms"),style=MaterialTheme.typography.bodySmall)
+                                }
                                 val choices=if(money.currencies.isEmpty()) catalog else money.currencies.map(graph.catalog::info)
                                 LazyColumn(Modifier.heightIn(max=180.dp)) {
                                     items(choices.filter {it.code.contains(query,true)||it.ru.contains(query,true)||it.en.contains(query,true)}.sortedBy {if(it.code in prefs.selected) 0 else 1},key={it.code}) { info ->
-                                        TextButton({currency=info.code;if(rememberChoice) graph.scope.launch {graph.store.update {it.copy(currencyPreferences=it.currencyPreferences+(money.token to info.code))}}},Modifier.fillMaxWidth()) {Text("${info.flag} ${info.code} · ${info.name(LocalRussian.current)}")}
+                                        TextButton({
+                                            currency=info.code
+                                            if(rememberChoice) {
+                                                val valid=if(allVariants) CurrencyPreferences.putGroup(prefs.currencyPreferenceGroups,
+                                                    prefs.currencyPreferences,money.token,info.code,graph.catalog.aliases)!=null
+                                                else CurrencyPreferences.putExact(prefs.currencyPreferences,
+                                                    prefs.currencyPreferenceGroups,money.token,info.code,graph.catalog.aliases)!=null
+                                                choiceConflict=!valid
+                                                if(valid) graph.scope.launch {graph.store.update { current ->
+                                                    if(allVariants) CurrencyPreferences.putGroup(current.currencyPreferenceGroups,
+                                                        current.currencyPreferences,money.token,info.code,graph.catalog.aliases)
+                                                        ?.let {current.copy(currencyPreferenceGroups=it)} ?: current
+                                                    else CurrencyPreferences.putExact(current.currencyPreferences,
+                                                        current.currencyPreferenceGroups,money.token,info.code,graph.catalog.aliases)
+                                                        ?.let {current.copy(currencyPreferences=it)} ?: current
+                                                }}
+                                            }
+                                        },Modifier.fillMaxWidth()) {Text("${info.flag} ${info.code} · ${info.name(LocalRussian.current)}")}
                                     }
                                 }
                             }
                             if(code!=null && amount!=null) {
+                                if(choiceConflict) Note(tr("Правило конфликтует с сохранённым выбором. Измените его в настройках.",
+                                    "This rule conflicts with a saved choice. Edit it in settings."),warning=true)
                                 Text("${Conversion.display(amount,locale)} $code",style=MaterialTheme.typography.titleLarge)
                                 Text(tr("Нажмите результат, чтобы скопировать","Tap a result to copy"),style=MaterialTheme.typography.labelSmall,color=p[ColorRole.MUTED])
                                 if(rates.snapshot==null) Note(tr("Курсы ещё не загружены. Для первого обновления нужен интернет.","No rates have been saved yet. Connect to the internet for the first update."),warning=true)

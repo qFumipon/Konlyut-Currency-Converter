@@ -10,6 +10,11 @@ dev-env.ps1
 
 # Build outputs and temporary files
 **/build/
+Konlyut-Windows-Test/
+Konlyut-Windows-Steam-Test/
+Konlyut-Windows-Integrated-Test/
+/Release/
+/.gradle-user-home/
 *.apk
 *.aab
 *.apks
@@ -41,7 +46,14 @@ secrets.properties
 
 # User data and caches
 *.preferences_pb
+steam.json
+desktop.json
+settings.json
+instance.port
+instance.lock
+*.part
 rates-v1.json
+rates-v2.json
 *.db
 *.db-shm
 *.db-wal

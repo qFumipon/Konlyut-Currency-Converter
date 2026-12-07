@@ -1,29 +1,25 @@
-# Security review — 2026-11-25
+# Konlyut 1.1.0 security review
 
-Scope: local source tree before any GitHub publication. This is a source and automated-test review, not a professional penetration test or a live update installation test.
+[Русская версия](SECURITY_AUDIT_RU.md)
 
-## Findings and controls
+This public summary covers the Android app, the Windows distributions, and optional Windows Steam integration. It is based on source review and automated checks, including isolated fixtures for Steam and release downloads. It does not establish how every Steam client or Windows configuration behaves.
 
-- **Signing:** No private Release key or password is in source. Gradle reads temporary `KONLYUT_SIGNING_*` environment variables; Release packaging refuses to proceed without them. The owner created the permanent key at `D:\Android\Signing\konlyut-release.p12` through hidden local prompts. The existing Debug certificate cannot update to the new Release certificate.
-- **Update source:** `gradle.properties` configures `qFumipon/Konlyut-Currency-Converter`; Gradle validates the address and embeds it in the APK. No token is embedded. Automatic checks are limited to once per 24 hours after a successful check; manual mode starts no automatic check. The repository is public; real checks require a published stable release.
-- **Release selection:** The client uses GitHub's latest stable Release endpoint, rejects draft/prerelease JSON, requires a semantic tag and an exact `Konlyut-vVERSION.apk` asset. It rejects absent or malformed GitHub SHA-256 digests, unexpected paths, oversized metadata and APKs over 100 MB.
-- **Download:** HTTPS only, with redirects limited to GitHub and GitHubusercontent hosts. Downloads go to app-private cache, have size and SHA-256 checks, and leave no partial file after cancellation/failure. An APK with another package ID, a non-increasing `versionCode`, mismatched version name or different signer is rejected before the system installer.
-- **Installation:** Uses a narrow FileProvider cache path and a temporary read-only content URI. The user explicitly starts installation and confirms it in Android. Unknown-source permission is requested only at that point. No privileged or silent installation exists.
-- **Permissions:** The app explicitly declares `INTERNET`, `ACCESS_NETWORK_STATE`, and `REQUEST_INSTALL_PACKAGES`. The last one is required for the user-initiated update installer on Android 8+. The merged APK also contains AndroidX's internal `com.maxim.currency.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. No broad storage, overlay, advertising ID, contacts, or location permission is requested.
-- **Data:** Settings and rates stay in app-private storage. `allowBackup=false` prevents automatic cloud extraction. No advertising or analytics SDK was found in direct Gradle dependencies. The user-initiated theme export contains theme colors and name. The general settings transfer feature was removed; ordinary local persistence and theme import/export remain.
-- **Network:** Existing rate and new update requests use HTTPS. The rate source is `https://open.er-api.com/v6/latest/USD`; update requests use `https://api.github.com` and GitHub Release assets. An external attribution link in Settings opens `https://www.exchangerate-api.com`.
-- **Git and ZIP:** The local Git history and tracked file names were scanned for signing files, local configuration, APKs, archives and common token/private-key patterns; none were found. Local builds, logs, caches, keystores, passwords and `local.properties` are ignored and excluded from the review ZIP. Recheck the entire history after future commits and before publication.
+## High-severity finding remains open in Steam debugging
 
-## Remaining verification
+The integration is off by default and requires consent. It uses Steam's Chromium debugging interface to read prices from eligible store pages and add converted labels. Konlyut checks the loopback listener, its owner and executable signatures, and the allowed page and frame before using this interface. The app can limit its own access. Other local programs that reach the listener may have broader access to the Steam session, which can put the account at risk.
 
-- The GitHub repository is public. Before the first release, the Release API and full update installation cannot be verified against a live release. A real update between two signed versions still requires a future device test.
-- The permanent key exists. A separate encrypted backup of the key and its password has not been verified. The Release APK has been rebuilt with the repository address and checked locally; publication remains pending.
-- A connected Android device is needed to test unknown-source permission, FileProvider handoff and an actual Release-to-Release update.
-- A Debug-signed APK cannot be upgraded in place to a Release APK signed with the permanent certificate. Regular upgrades between APKs signed with the same Release certificate preserve app-private data.
+Konlyut can request a normal shutdown of a verified debugging session it launched when Konlyut exits. Externally started sessions require a separate confirmation before shutdown. Detected activity blocks shutdown. The available checks cannot identify all Steam activity. Debugging may remain active after a crash, an aborted or unsuccessful shutdown, or an exit that leaves Steam running. Fully exit Steam and launch it normally to end debugging. Turning off converted labels, disabling integration, or suppressing the exit reminder does not close Steam's listener by itself. Automatic shutdown reduces the time the listener is available. The risk remains while debugging is active.
 
-## Checks run locally
+This is an unofficial integration. The implementation overlays prices in the store and does not modify game files, game memory, or anti-cheat systems. Valve may still enforce its terms on third-party interactions with Steam. [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/#4) · [Steamworks anti-cheat documentation](https://partner.steamgames.com/doc/features/anticheat/vac_integration)
 
-- `assembleDebug`, `assembleDebugAndroidTest`, `testDebugUnitTest` and `lintDebug` completed after the repository configuration and UI changes. **76** JVM/Robolectric tests passed. Instrumented tests were compiled; device execution still requires a connected Android device or emulator.
-- The Debug APK has package `com.maxim.currency`, version name `1.0.0` and code `8`. The Release build, rerun by the owner through the hidden password prompt, completed successfully on 2026-11-25. `apksigner verify` passed using APK Signature Scheme v2. The Release APK has the same package and version, one RSA-3072 signer, and certificate SHA-256 `92d72c8460a4b1d7004c09b11475e1c6684438ed7f2472f89c9d1f49531b1d58`, matching the earlier locally verified permanent certificate. The generated Release `BuildConfig` contains `qFumipon/Konlyut-Currency-Converter`. The Debug certificate is different.
-- The source scan found no key, password value, GitHub token, advertising SDK or analytics SDK in the project. The resolved Debug runtime dependency list had no Firebase, AdMob, Play Services Ads or analytics package. Lint reported two non-security warnings (AGP version and KTX style).
-- Local Git commits contain only the reviewed source and documentation. The source-review ZIP is generated from the latest commit, excluding local builds, caches, historical backups, logs and signing material.
+## Local data and network access
+
+- App settings, themes, remembered currency choices, and cached rates are local. Android uses app-private storage. Windows Installer uses the Konlyut user profile and Portable uses the `data` folder next to the executable. Theme export shares the theme name and colors when requested.
+- Rate requests use HTTPS for ExchangeRate.fun, ExchangeRate-API, and Currency API via jsDelivr. Update requests use HTTPS and public GitHub Releases. Selected text and Steam store prices are processed locally. Diagnostics can include a bounded sample of displayed prices when users explicitly request it.
+- Android requests network access and uses the system package installer for user-initiated updates. The app declares installation permission for that feature. It has no silent installation flow. The application does not include advertising or analytics SDKs.
+
+## Release integrity
+
+The updater uses stable release metadata and selects the file for the installed platform. It checks the download location, file size, and SHA-256. Android also checks the package ID, version, and signing certificate against the installed app before handing off to the system installer. Windows saves the verified file for the user to install or extract. The Windows 1.1.0 executables are unsigned, so SmartScreen may show a warning. A GitHub digest verifies the bytes against the release metadata and does not independently establish the identity of the publisher. [GitHub release asset documentation](https://docs.github.com/en/rest/releases/assets)
+
+The Windows build bundles Eclipse Temurin and its license notices. A review of known advisories covered the resolved Java libraries available at the time. Steam's own CEF build and operating-system components fall outside that dependency inventory. [Third-party notices](THIRD_PARTY_NOTICES.md)

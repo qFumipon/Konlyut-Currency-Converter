@@ -1,29 +1,9 @@
-# Konlyut vX.Y.Z
+# Konlyut vVERSION
 
 ## English
 
-### Changes
-
-- Describe changes.
-
-### Fixes
-
-- Describe fixes.
-
-### Installation
-
-Download `Konlyut-vX.Y.Z.apk` and confirm the Android installer. Existing Release installations with the same certificate and a lower `versionCode` retain local data.
+Summarize changes relative to the preceding public release. Name the relevant distributables and requirements. State whether the Windows executables are signed and disclose the Steam debugging risk if included.
 
 ## Русский
 
-### Изменения
-
-- Опишите изменения.
-
-### Исправления
-
-- Опишите исправления.
-
-### Установка
-
-Скачайте `Konlyut-vX.Y.Z.apk` и подтвердите установку в Android. При обновлении Release-сборки с той же подписью и меньшим `versionCode` локальные данные сохраняются.
+Перечислите изменения относительно предыдущей публичной версии. Укажите назначение файлов и системные требования. Уточните статус подписи Windows и опишите риск режима отладки Steam, если интеграция включена в поставку.

@@ -1,24 +1,14 @@
 # Development
 
-## Local Windows environment
+Konlyut uses Kotlin. `shared` contains conversion, recognition, rate sources, and the theme format. `app` is the Android app and `desktopApp` is the Windows app. `coreTest` is a development-only Android harness with a separate application ID.
 
-The original development PC uses JDK 21 at `D:\Android\jdk\jdk-21.0.13.1+2`, Android SDK at `D:\Android\Sdk`, Android Studio at `D:\Android\android-studio`, and Gradle's local cache at `D:\Android\GradleHome`. The optional, ignored `gradle-local-env.bat` sets these paths only for the wrapper process. Another machine should use its own JDK and SDK paths.
-
-Open `D:\CurrencyConverter` in Android Studio and let it sync with the included Wrapper. The SDK path belongs in ignored `local.properties` or `ANDROID_HOME`. Do not commit machine paths, passwords or keystores.
+Use JDK 21. For Android, install the SDK platform and build tools required by Gradle. Set `ANDROID_HOME` or write `sdk.dir` to an ignored `local.properties`. Use the included Gradle Wrapper from the project root.
 
 ```powershell
-.\gradlew.bat assembleDebug testDebugUnitTest lintDebug
-.\gradlew.bat assembleDebugAndroidTest
+.\gradlew.bat :shared:test :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :desktopApp:test
+.\gradlew.bat :desktopApp:run
 ```
 
-Android instrumented tests need a connected device or emulator. `assembleDebugAndroidTest` only compiles them. A Debug APK uses the local Android debug signing key and is not the public release artifact.
+Android's test APK is separate from the signed release. Instrumented tests need a separate device or emulator and remain distinct from JVM tests. Windows platform integrations require Windows to exercise their native behavior.
 
-## Update configuration
-
-`gradle.properties` sets `konlyut.updateRepository=qFumipon/Konlyut-Currency-Converter`. Gradle validates and embeds this public repository address; it is not a credential. The repository is public, and unauthenticated checks can read published stable Releases. Do not put a GitHub token in the Android app. Override the property only when building for a different, explicitly approved repository.
-
-The update protocol is implemented in `data/GitHubUpdates.kt`. Unit tests use synthetic GitHub JSON and local HTTP interceptors; no real release or app installation is part of automated tests.
-
-## Data compatibility
-
-Keep `applicationId=com.maxim.currency`, increment `versionCode` for every installable update, and migrate `SettingsCodec` when changing saved data. Settings and themes are local; neither Gradle builds nor ordinary APK updates delete app data. A new Release certificate cannot update an existing Debug installation. See `RELEASING.md` before first public install.
+The Android updater reads the public repository address from `gradle.properties`. The Windows updater uses the project's public GitHub Releases. Test responses use synthetic metadata to cover the platform-specific filenames, version checks, and invalid downloads. Keep signing keys and credentials outside the checkout. [Release guide](RELEASING.md)

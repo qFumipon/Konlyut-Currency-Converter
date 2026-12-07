@@ -26,27 +26,6 @@ sealed interface UpdateUiState {
     enum class Reason { OFFLINE, NOT_CONFIGURED, NETWORK, NO_APK, BAD_APK, WRONG_PACKAGE, WRONG_VERSION, WRONG_SIGNATURE }
 }
 
-data class InputState(val code: String = "USD", val raw: String = "1", val replace: Boolean = true, val ready: Boolean = false) {
-    fun switchCurrency(to: String, rates: Map<String, BigDecimal>): InputState? {
-        if (to == code) return this
-        val converted = Conversion.convert(raw.toBigDecimalOrNull() ?: BigDecimal.ZERO, code, to, rates) ?: return null
-        return InputState(to, Conversion.canonical(converted), true, true)
-    }
-
-    fun applyKey(key: String): InputState? {
-        // The full-precision value is kept for conversion. The first edit after a
-        // currency switch starts from the rounded amount actually shown on screen.
-        val editable = if (replace) Conversion.editable(raw.toBigDecimalOrNull() ?: BigDecimal.ZERO) else raw
-        val next = when (key) {
-            "C" -> "0"
-            "⌫" -> editable.dropLast(1).takeUnless { it.isEmpty() || it == "-" } ?: "0"
-            "." -> if (replace) "0." else if ('.' in raw) raw else raw + "."
-            else -> if (key.singleOrNull()?.isDigit() != true) return null else if (replace || raw == "0") key else raw + key
-        }
-        if (key !in listOf("C", "⌫") && (next.count(Char::isDigit) > 36 || next.substringAfter('.', "").length > 12)) return null
-        return copy(raw = next, replace = false)
-    }
-}
 class ConverterViewModel(val graph: AppGraph) : ViewModel() {
     val settings = graph.settings
     val rates = graph.rates.state
@@ -62,7 +41,9 @@ class ConverterViewModel(val graph: AppGraph) : ViewModel() {
     init {
         viewModelScope.launch {
             val saved = settings.filterNotNull().first()
-            mutableInput.value = InputState(saved.active, saved.amount, true, true)
+            mutableInput.value = InputState(saved.active,
+                Conversion.visibleInput(saved.amount), true, true,
+                saved.amountBasisCode ?: saved.active, saved.amountBasis ?: saved.amount)
         }
         // Application scope finishes already accepted writes even when an Activity is closed.
         graph.scope.launch {
@@ -75,7 +56,9 @@ class ConverterViewModel(val graph: AppGraph) : ViewModel() {
     fun edit(transform: (UserSettings) -> UserSettings) { edits.trySend(transform) }
     private fun persistInput() {
         val value = input.value
-        edit { it.copy(active = value.code, amount = value.raw, selected = if (value.code in it.selected) it.selected else it.selected + value.code) }
+        edit { it.copy(active = value.code, amount = value.raw,
+            amountBasisCode = value.basisCode, amountBasis = value.basisRaw,
+            selected = if (value.code in it.selected) it.selected else it.selected + value.code) }
     }
     fun choose(code: String): Boolean {
         val old = input.value
@@ -87,7 +70,8 @@ class ConverterViewModel(val graph: AppGraph) : ViewModel() {
     fun importAmount(code: String, amount: String) {
         if (graph.catalog.supported(rates.value.snapshot).none { it.code == code } ||
             !Regex("[+-]?[0-9]{1,36}(\\.[0-9]{0,12})?").matches(amount) || amount.toBigDecimalOrNull() == null) return
-        mutableInput.value = InputState(code, amount, true, true)
+        mutableInput.value = InputState(code, Conversion.editable(amount.toBigDecimal()), true, true,
+            basisCode = code, basisRaw = amount)
         persistInput()
     }
     fun key(key: String) {

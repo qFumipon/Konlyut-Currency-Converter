@@ -18,12 +18,13 @@ android {
         applicationId = "com.maxim.currency"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.0.0"
+        versionCode = providers.gradleProperty("konlyut.androidVersionCode").get().toInt()
+        versionName = providers.gradleProperty("konlyut.productVersion").get()
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true }
+    sourceSets.named("main") { assets.srcDir(rootProject.file("shared/src/main/resources")) }
     if (releaseSigningConfigured) {
         signingConfigs {
             create("privateRelease") {
@@ -58,6 +59,7 @@ tasks.configureEach {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
+    implementation(project(":shared"))
     implementation(platform("androidx.compose:compose-bom:2026.11.01"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3")

@@ -41,12 +41,13 @@ import com.maxim.currency.domain.*
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 fun copyAmount(context: Context, code: String, value: BigDecimal) {
-    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(code, "${Conversion.canonical(value)} $code"))
+    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(code, "${Conversion.editable(value)} $code"))
 }
 
 // Settings/currency management are subordinate routes, not independent bottom tabs.
@@ -79,7 +80,7 @@ fun ConverterApp(vm: ConverterViewModel, settings: UserSettings) {
                     actionLabel=openLabel,withDismissAction=true)==SnackbarResult.ActionPerformed) page="settings"
         }
     }
-    BackHandler(page != "home" || keyboard) { if(page in listOf("colors","currencies")) page="settings" else if(page != "home") page="home" else keyboard=false }
+    BackHandler(page != "home" || keyboard) { if(page in listOf("colors","currencies","remembered")) page="settings" else if(page != "home") page="home" else keyboard=false }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)).imePadding().background(p[ColorRole.SECONDARY])) {
         Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(p[ColorRole.STATUS]))
         if (storageError) Note(tr("Не удалось сохранить настройки. Проверьте свободное место.", "Could not save settings. Check available storage."), error=true)
@@ -87,8 +88,9 @@ fun ConverterApp(vm: ConverterViewModel, settings: UserSettings) {
             when(page) {
                 "home" -> HomeScreen(vm, settings, input, state, connected, keyboard, {keyboard=it}, {page="settings"})
                 "currencies" -> Column { TextButton({page="settings"}) {Text(tr("‹ Назад","‹ Back"))}; Box(Modifier.weight(1f)) {CurrencyScreen(vm, settings, state)} }
+                "remembered" -> Column { TextButton({page="settings"}) {Text(tr("‹ Назад","‹ Back"))}; Box(Modifier.weight(1f)) {RememberedCurrencyScreen(vm, settings)} }
                 "colors" -> AppearanceScreen(vm, settings) {page="settings"}
-                else -> Column { TextButton({page="home"},Modifier.testTag("nav_home")) {Text(tr("‹ Конвертер","‹ Converter"))}; Box(Modifier.weight(1f)) {SettingsScreen(vm, settings, state, connected, {page="currencies"}) {page="colors"}} }
+                else -> Column { TextButton({page="home"},Modifier.testTag("nav_home")) {Text(tr("‹ Конвертер","‹ Converter"))}; Box(Modifier.weight(1f)) {SettingsScreen(vm, settings, state, connected, {page="currencies"}, {page="colors"}) {page="remembered"}} }
             }
             SnackbarHost(updateNotice,Modifier.align(Alignment.BottomCenter))
         }
@@ -112,7 +114,10 @@ fun HomeScreen(vm: ConverterViewModel, settings: UserSettings, input: InputState
     val settingsLabel=tr("Настройки","Settings")
     Column(Modifier.fillMaxSize().background(p[ColorRole.MAIN]).padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            val date=state.snapshot?.let { DateTimeFormatter.ofPattern("dd.MM.yy, HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(it.rateTime)) }
+            val date=state.snapshot?.let {
+                if(it.timestampPrecision=="date") DateTimeFormatter.ofPattern("dd.MM.yy").format(LocalDate.ofEpochDay(it.rateTime/86_400))
+                else DateTimeFormatter.ofPattern("dd.MM.yy, HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(it.rateTime))
+            }
             Text(if(state.refreshing) tr("Обновление…","Updating…") else (date?.let {tr("Курсы: ","Rates: ")+it} ?: tr("Нет курсов","No rates")) + if(!connected && date!=null) tr(" · Офлайн"," · Offline") else "",Modifier.weight(1f),style=MaterialTheme.typography.labelSmall,color=p[ColorRole.MUTED])
             IconButton(vm::refresh,Modifier.size(48.dp).semantics { contentDescription = refreshLabel },enabled=!state.refreshing) {
                 Icon(Icons.Default.Refresh,contentDescription=null,modifier=Modifier.size(24.dp),tint=p[ColorRole.ICON])
@@ -134,8 +139,9 @@ fun HomeScreen(vm: ConverterViewModel, settings: UserSettings, input: InputState
                 LazyColumn(modifier, verticalArrangement=Arrangement.spacedBy(8.dp), contentPadding=PaddingValues(vertical=12.dp)) {
                     items(settings.selected, key={it}) { code ->
                         val info=vm.graph.catalog.info(code)
-                        val amount=Conversion.convert(input.raw.toBigDecimalOrNull() ?: BigDecimal.ZERO, input.code, code, state.snapshot?.rates.orEmpty())
-                        CurrencyRow(info, if(code==input.code && !input.replace) input.raw.replace('.', if(LocalRussian.current) ',' else '.') else amount?.let { Conversion.display(it,locale) } ?: "—",
+                        val amount=Conversion.convert(input.basisRaw.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                            input.basisCode, code, state.snapshot?.rates.orEmpty())
+                        CurrencyRow(info, if(code==input.code && !input.replace) EditableAmount.format(input.raw,locale) else amount?.let { Conversion.display(it,locale) } ?: "—",
                             code==input.code, { unavailable=!vm.choose(code); if(!unavailable) setKeyboard(true) },
                             { amount?.let {copyAmount(context,code,it)} })
                     }
@@ -193,19 +199,31 @@ fun Keypad(onKey: (String)->Unit, hide: ()->Unit) {
 }
 
 @Composable
-fun RatesSummary(state: RateState, connected: Boolean, compact: Boolean=false) {
+fun RatesSummary(state: RateState, connected: Boolean, compact: Boolean=false,
+                 preferredSourceId: String?=null) {
     val p=LocalPalette.current
     val uri=LocalUriHandler.current
     val locale=appLocale()
     fun date(value: Long)=DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(locale).withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(value))
+    fun rateDate(snapshot: RateSnapshot) = if(snapshot.timestampPrecision=="date")
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(locale)
+            .format(LocalDate.ofEpochDay(snapshot.rateTime/86_400)) else date(snapshot.rateTime)
     Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
         if(state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth(), color=p[ColorRole.BUTTON], trackColor=p[ColorRole.DIVIDER])
         state.snapshot?.let { snapshot ->
-            Text(tr("Курсы: ","Rates: ")+date(snapshot.rateTime)+(if(!connected) tr(" · Офлайн", " · Offline") else ""), style=MaterialTheme.typography.labelMedium,color=p[ColorRole.MUTED])
+            Text(tr("Курсы: ","Rates: ")+rateDate(snapshot)+(if(snapshot.timestampPrecision=="date") tr(" (дата источника)"," (source date)") else "")+(if(!connected) tr(" · Офлайн", " · Offline") else ""), style=MaterialTheme.typography.labelMedium,color=p[ColorRole.MUTED])
             if(!compact) Text(tr("Успешно загружены: ","Last successful download: ")+date(snapshot.fetchedAt), color=p[ColorRole.MUTED],style=MaterialTheme.typography.bodySmall)
-            if(Instant.now().epochSecond>=snapshot.nextUpdate) Text(tr("Сохранённые курсы требуют обновления", "Saved rates are due for an update"),color=p[ColorRole.WARNING_TEXT],modifier=Modifier.background(p[ColorRole.WARNING]).padding(4.dp),style=MaterialTheme.typography.labelSmall)
+            val due = if (snapshot.timestampPrecision == "date")
+                snapshot.fetchedAt + RateSources.source(snapshot.sourceId).periodSeconds else snapshot.nextUpdate
+            if(Instant.now().epochSecond>=due) Text(tr("Сохранённые курсы требуют обновления", "Saved rates are due for an update"),color=p[ColorRole.WARNING_TEXT],modifier=Modifier.background(p[ColorRole.WARNING]).padding(4.dp),style=MaterialTheme.typography.labelSmall)
+            if(preferredSourceId!=null && snapshot.sourceId!=preferredSourceId)
+                Text(tr("Используется резервный источник: ","Using fallback source: ")+RateSources.source(snapshot.sourceId).name,
+                    color=p[ColorRole.WARNING_TEXT],style=MaterialTheme.typography.bodySmall)
         }
-        Text("Rates by ExchangeRate-API ↗",modifier=Modifier.clickable {uri.openUri("https://www.exchangerate-api.com")}.padding(vertical=4.dp),color=p[ColorRole.ICON],style=MaterialTheme.typography.labelSmall)
+        val source=state.snapshot?.let { RateSources.source(it.sourceId) }
+        if(source!=null) Text(if(source.attribution) "Rates By Exchange Rate API ↗" else "Rates by ${source.name} ↗",
+            modifier=Modifier.clickable {uri.openUri(source.site)}.padding(vertical=4.dp),
+            color=p[ColorRole.ICON],style=MaterialTheme.typography.labelSmall)
         state.error?.let { error ->
             Note(when(error) {
                 RateError.NETWORK->tr("Не удалось загрузить курсы. Используются сохранённые данные, если они есть.", "Could not download rates. Saved data is used when available.")
@@ -284,7 +302,7 @@ fun CurrencyScreen(vm: ConverterViewModel, settings: UserSettings, state: RateSt
 }
 
 @Composable
-fun SettingsScreen(vm: ConverterViewModel, settings: UserSettings, state: RateState, connected: Boolean, currencies: ()->Unit, appearance: ()->Unit) {
+fun SettingsScreen(vm: ConverterViewModel, settings: UserSettings, state: RateState, connected: Boolean, currencies: ()->Unit, appearance: ()->Unit, remembered: ()->Unit) {
     val p=LocalPalette.current
     val context=LocalContext.current
     val updateState by vm.updateState.collectAsStateWithLifecycle()
@@ -292,6 +310,7 @@ fun SettingsScreen(vm: ConverterViewModel, settings: UserSettings, state: RateSt
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Heading(tr("Настройки","Settings"))
         Action(tr("Мои валюты","My currencies"),currencies,Modifier.fillMaxWidth().testTag("nav_currencies"))
+        Action(tr("Запомненные валюты","Remembered currencies"),remembered,Modifier.fillMaxWidth())
         Text(tr("Общие","General"),style=MaterialTheme.typography.titleLarge)
         Text(tr("Язык приложения","App language"),color=p[ColorRole.MUTED])
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -320,10 +339,30 @@ fun SettingsScreen(vm: ConverterViewModel, settings: UserSettings, state: RateSt
         HorizontalDivider(Modifier.padding(vertical=12.dp),color=p[ColorRole.DIVIDER])
         Text(tr("Курсы валют","Exchange rates"),style=MaterialTheme.typography.titleLarge)
         Text(if(connected) tr("Интернет доступен","Connected") else tr("Нет подключения к интернету","Offline"),color=p[ColorRole.MUTED])
-        RatesSummary(state,connected)
+        Text(tr("Источник курсов","Rate source"),style=MaterialTheme.typography.titleMedium)
+        RateSources.all.forEach { source ->
+            Surface(onClick={vm.edit {it.copy(rateSourceId=source.id)}},
+                color=p[if(settings.rateSourceId==source.id) ColorRole.SELECTED else ColorRole.ROW],
+                shape=RoundedCornerShape(12.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp, vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(source.name)
+                        Text(if(source.periodSeconds==3600L) tr("Заявлено: каждый час","Advertised: hourly") else
+                            tr("Заявлено: раз в сутки","Advertised: daily"),style=MaterialTheme.typography.bodySmall,
+                            color=p[ColorRole.MUTED])
+                    }
+                    RadioButton(selected=settings.rateSourceId==source.id,
+                        onClick={vm.edit {it.copy(rateSourceId=source.id)}})
+                }
+            }
+        }
+        RatesSummary(state,connected,preferredSourceId=settings.rateSourceId)
         if(state.snapshot==null) Note(tr("Нет сохранённых курсов","No saved rates"),warning=true)
         Action(if(state.refreshing) tr("Загрузка…","Updating…") else tr("Обновить курсы","Refresh rates"),vm::refresh,enabled=!state.refreshing)
-        Text(tr("Источник обновляет данные примерно раз в сутки. Автопроверка работает только при открытом приложении. Между запросами вручную — не менее минуты.", "The source updates about once a day. Automatic checks run only while the app is open. Manual requests are at least one minute apart."),style=MaterialTheme.typography.bodySmall,color=p[ColorRole.MUTED])
+        Text(tr("Проверка курсов выполняется при открытом приложении. Быстрые повторные запросы ограничены.",
+            "Rates are checked while the app is open. Rapid repeat requests are limited."),
+            style=MaterialTheme.typography.bodySmall,color=p[ColorRole.MUTED])
         HorizontalDivider(Modifier.padding(vertical=12.dp),color=p[ColorRole.DIVIDER])
         Text("Konlyut",style=MaterialTheme.typography.titleLarge)
         Text(tr("О приложении","About"),style=MaterialTheme.typography.titleMedium)
@@ -377,6 +416,84 @@ fun SettingsScreen(vm: ConverterViewModel, settings: UserSettings, state: RateSt
                 UpdateUiState.Reason.BAD_APK -> tr("APK повреждён","APK is damaged")
                 UpdateUiState.Reason.NETWORK -> tr("Не удалось проверить или скачать обновление","Could not check or download the update")
             },color=p[ColorRole.ERROR_TEXT])
+        }
+    }
+}
+
+@Composable
+private fun RememberedCurrencyScreen(vm: ConverterViewModel, settings: UserSettings) {
+    val graph=(LocalContext.current.applicationContext as CurrencyApplication).graph
+    val p=LocalPalette.current
+    var editing by remember { mutableStateOf<String?>(null) }
+    var designation by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var form by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var editingGroup by remember { mutableStateOf(false) }
+    var allVariants by remember { mutableStateOf(false) }
+    val duplicateError=tr("Обозначение уже существует. Измените запись.","Designation exists. Edit it.")
+    val chooseError=tr("Выберите валюту.","Choose a currency.")
+    val invalidError=tr("Недопустимое обозначение или валюта.","Invalid designation or currency.")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Heading(tr("Запомненные валюты","Remembered currencies"))
+        if(settings.currencyPreferences.isEmpty() && settings.currencyPreferenceGroups.isEmpty()) Text(tr("Сохранённых обозначений нет.","No saved designations."),color=p[ColorRole.MUTED])
+        val entries=(settings.currencyPreferences.map {Triple(it.key,it.value,false)}+
+            settings.currencyPreferenceGroups.map {Triple(it.key,it.value,true)}).sortedBy {it.first}
+        entries.forEach { (token,savedCode,grouped) ->
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text("$token${if(grouped) tr(" · все варианты"," · all forms") else ""} → ${graph.catalog.info(savedCode).flag} $savedCode · ${graph.catalog.info(savedCode).name(LocalRussian.current)}",
+                    Modifier.weight(1f),color=p[ColorRole.TEXT])
+                TextButton({ editing=token;editingGroup=grouped;allVariants=grouped;designation=token;code=savedCode;form=true;error=null }) {Text(tr("Изменить","Edit"))}
+                TextButton({vm.edit {if(grouped) it.copy(currencyPreferenceGroups=it.currencyPreferenceGroups-token)
+                    else it.copy(currencyPreferences=it.currencyPreferences-token)}}) {Text(tr("Удалить","Delete"))}
+            }
+        }
+        if(!form) Action(tr("Добавить обозначение","Add designation"),{
+            editing=null;editingGroup=false;allVariants=false;designation="";code=null;query="";error=null;form=true
+        })
+        if(form) {
+            OutlinedTextField(designation,{designation=it.take(80);code=null},label={Text(tr("Обозначение","Designation"))},singleLine=true)
+            val candidates=CurrencyPreferences.candidates(designation,graph.catalog.aliases)
+            if(candidates.size<2) Text(tr("Введите неоднозначное обозначение из каталога.",
+                "Enter an ambiguous catalog designation."),color=p[ColorRole.MUTED])
+            else {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(allVariants,{allVariants=it})
+                    Text(tr("Для всех связанных вариантов","For all related forms"),color=p[ColorRole.TEXT])
+                }
+                OutlinedTextField(query,{query=it},label={Text(tr("Найти валюту","Find currency"))},singleLine=true)
+                candidates.map(graph.catalog::info).filter {it.code.contains(query,true)||it.name(LocalRussian.current).contains(query,true)}.forEach {info ->
+                    Surface(onClick={code=info.code},color=p[if(code==info.code) ColorRole.SELECTED else ColorRole.ROW],
+                        shape=RoundedCornerShape(10.dp)) {
+                        Text("${info.flag} ${info.code} · ${info.name(LocalRussian.current)}",
+                            Modifier.fillMaxWidth().padding(12.dp))
+                    }
+                }
+            }
+            error?.let {Note(it,error=true)}
+            Row {
+                TextButton({form=false}) {Text(tr("Отмена","Cancel"))}
+                TextButton({
+                    val token=CurrencyPreferences.token(designation)
+                    when {
+                        token!=editing && (token in settings.currencyPreferences || token in settings.currencyPreferenceGroups) -> error=duplicateError
+                        code==null -> error=chooseError
+                        else -> {
+                            val exact=settings.currencyPreferences-(if(editingGroup) "" else editing.orEmpty())
+                            val groups=settings.currencyPreferenceGroups-(if(editingGroup) editing.orEmpty() else "")
+                            val changed=if(allVariants) CurrencyPreferences.putGroup(groups,exact,token,code!!,
+                                graph.catalog.aliases)?.let {exact to it}
+                                else CurrencyPreferences.putExact(exact,groups,token,code!!,
+                                    graph.catalog.aliases)?.let {it to groups}
+                            if(changed==null) error=invalidError
+                            else {vm.edit {it.copy(currencyPreferences=changed.first,
+                                currencyPreferenceGroups=changed.second)};form=false}
+                        }
+                    }
+                }) {Text(tr("Сохранить","Save"))}
+            }
         }
     }
 }

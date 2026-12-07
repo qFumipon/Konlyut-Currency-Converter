@@ -51,9 +51,12 @@ object ReleaseCodec {
         require(!root["draft"].asBoolean && !root["prerelease"].asBoolean)
         val tag=root["tag_name"].asString
         val version=versionPattern.matchEntire(tag)?.groupValues?.drop(1)?.joinToString(".") ?: error("Invalid release tag")
-        val assetName="Konlyut-v$version.apk"
+        val acceptedNames=listOf("Konlyut-Android-v$version.apk", "Konlyut-v$version.apk")
         val assets=root.getAsJsonArray("assets") ?: error("Missing assets")
-        val asset=assets.firstOrNull {it.asJsonObject.get("name")?.asString==assetName}?.asJsonObject ?: throw MissingUpdateApk()
+        val asset=acceptedNames.firstNotNullOfOrNull { name ->
+            assets.firstOrNull {it.asJsonObject.get("name")?.asString==name}?.asJsonObject
+        } ?: throw MissingUpdateApk()
+        val assetName=asset["name"].asString
         require(asset.get("state")?.asString=="uploaded")
         val size=asset["size"].asLong
         require(size in 1..100_000_000)
@@ -95,7 +98,9 @@ class GitHubUpdates(private val context: Context, private val repo: String = Bui
 
     suspend fun download(release: UpdateRelease,onProgress: (Int)->Unit): File = withContext(Dispatchers.IO) {
         require(release.size in 1..100_000_000 && Regex("[0-9a-f]{64}").matches(release.sha256))
-        require(URI(release.apkUrl).path=="/$repo/releases/download/${release.tag}/Konlyut-v${release.version}.apk")
+        require(URI(release.apkUrl).path in listOf(
+            "/$repo/releases/download/${release.tag}/Konlyut-Android-v${release.version}.apk",
+            "/$repo/releases/download/${release.tag}/Konlyut-v${release.version}.apk"))
         val directory=File(context.cacheDir,"updates").apply {mkdirs()}
         val part=File(directory,"download.part")
         val ready=File(directory,"Konlyut-${release.tag}.apk")

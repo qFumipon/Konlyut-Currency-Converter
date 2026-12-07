@@ -76,6 +76,10 @@ class GitHubUpdatesTest {
         assertThrows(IllegalStateException::class.java) {ReleaseCodec.parse(payload(name="other.apk"),repo)}
         assertThrows(IllegalArgumentException::class.java) {ReleaseCodec.parse(payload(digest="sha256:bad"),repo)}
         assertThrows(IllegalArgumentException::class.java) {ReleaseCodec.parse(payload().replace("https://github.com/","https://evil.example/"),repo)}
+        assertEquals("Konlyut-Android-v1.0.1.apk",ReleaseCodec.parse(
+            payload(name="Konlyut-Android-v1.0.1.apk"),repo).apkUrl.substringAfterLast('/'))
+        assertThrows(IllegalStateException::class.java) {ReleaseCodec.parse(
+            payload(name="Konlyut-Windows-v1.0.1.exe"),repo)}
     }
     @Test fun apiFailureAndBrokenDownloadDoNotLeaveApk() = runBlocking {
         val context=ApplicationProvider.getApplicationContext<android.content.Context>()

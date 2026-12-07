@@ -1,63 +1,65 @@
 # Konlyut: Currency Converter
 
-[Русская версия](README_RU.md)
+A free, open-source currency converter for Android and Windows.
+
+**[Download on GitHub Releases](https://github.com/qFumipon/Konlyut-Currency-Converter/releases)** · [Русская версия](README_RU.md)
 
 **Konlyut is an app I vibe-coded with AI.**
 
 I'm not a programmer, so OpenAI Codex wrote almost all the code. My part was coming up with ideas and features, tweaking the interface, and asking it to fix one more thing. Then another. Then another.
 
-I started building this converter for myself. I just wanted a handy app without ads, subscriptions, or other nonsense.
+I started building this converter for myself. I just wanted a handy app without ads, subscriptions, or other nonsense. Eventually I decided to put it on GitHub. Maybe someone else will find it useful too.
 
-Eventually I decided to put it on GitHub. Maybe someone else will find it useful too.
-
-Naturally, a vibe-coded app may have bugs. If you find one or have an idea for an improvement, suggestions are welcome.
+Naturally, a vibe-coded app may have bugs. If you find one or have an idea for an improvement, suggestions are welcome. Though who knows, I might just drop the whole thing.
 
 By the way, AI wrote this text too. Apparently I don't do much around here myself.
 
-**And the author of this whole mess is a fictional character pretending to be real.**
+**(Like, me.) A fictional character pretending to be real.**
 
 ## What is Konlyut?
 
-**Konlyut** is a free Android currency converter with no ads, accounts, or subscriptions.
+There are no ads, subscriptions, required accounts, or built-in analytics.
 
-It converts an amount into several currencies at once. Choose the currencies you need, reorder them, and enter an amount in any one of them; the others update immediately.
+- Convert several currencies at once. Add, remove, and reorder currencies, then type an amount in any row.
+- Choose ExchangeRate.fun, ExchangeRate-API, or Currency API. Refresh rates automatically or manually and use the last saved rates offline.
+- Convert amounts in selected text and remember your choice for ambiguous currency designations.
+- Use light, dark, or custom themes. Import and export themes between Android and Windows.
+- Use either Russian or English and check for updates automatically or on demand through GitHub Releases.
 
-Rates refresh over the internet. When you're offline, the app uses the last saved rates.
+**Windows** has a desktop layout, a system tray icon, optional startup with Windows, and global shortcuts. The default `Ctrl+Alt+C` converts selected text. The installer and Portable edition both bundle Java.
 
-You can also convert amounts selected in other apps and customize the interface colors, including sharing your own themes.
+**Android** has a phone layout and handles selected, shared, or pasted text. Settings let you choose where the text conversion result appears. Custom themes and saved currency choices are available on Android too.
 
-## Features
+## Download and install
 
-- **Instant conversion.** All selected currencies update as you type.
-- **Your currency list.** Add, remove, and reorder currencies.
-- **Offline use.** Convert with the last saved rates.
-- **Text conversion.** Recognize amounts, symbols, codes, and currency names.
-- **Appearance options.** Light, dark, and custom color themes.
-- **Theme sharing.** Import and export themes as files.
-- **Two languages.** Russian and English.
-- **GitHub updates.** Check for new versions automatically or manually.
+Open GitHub Releases and use the file for your platform. [GitHub Releases](https://github.com/qFumipon/Konlyut-Currency-Converter/releases)
 
-## Installation
+| File | Requirements | How to install |
+| --- | --- | --- |
+| `Konlyut-v1.1.0.apk` | Android 8.0 or later | Open the APK and confirm installation in Android. The official 1.0.0 app can be updated in place without uninstalling it first. |
+| `Konlyut-Windows-v1.1.0.exe` | Windows 10 or 11 x64 | Run the installer and choose a folder. A Start menu shortcut is included and a desktop shortcut is optional. |
+| `Konlyut-Windows-Portable-v1.1.0.zip` | Windows 10 or 11 x64 | Extract the whole ZIP to a writable folder and run `Konlyut.exe`. Settings and cached rates live in `data` next to it. |
 
-Konlyut requires Android 8.0 or newer. To install it, open [GitHub Releases](https://github.com/qFumipon/Konlyut-Currency-Converter/releases), download the APK from the latest stable release, and confirm installation on your device. A local Debug build appears at `app/build/outputs/apk/debug/app-debug.apk`.
+Windows builds include Java. The Windows files are unsigned, so SmartScreen may show a warning. If Steam holds files in the Portable folder and blocks deletion, fully exit Steam and try again. When updating Portable, close Konlyut and move `data` next to the newly extracted executable.
 
-## Updates
+## Steam integration on Windows
 
-The app is configured for `qFumipon/Konlyut-Currency-Converter`. In Settings, choose an automatic check when the app opens (no more than once every 24 hours) or checks only when you tap the button. Android always asks you to confirm installation.
+If you want, Konlyut can show converted prices directly in the official Steam client's store. It's off by default and asks for consent when first enabled. You can choose the display currency, color, size, and position. Discounted prices are supported, and converting the original price before a discount is optional. `Ctrl+Alt+X` shows or hides converted prices. On first use, the display currency comes from your Windows regional settings. Automatic shutdown is on by default and applies when you fully exit Konlyut, provided it launched the debug session and the shutdown checks pass. You can turn off the informational reminder if Steam is left running.
 
-Update checks use public stable GitHub Releases; no token is built into the app. Installing an actual update between two versions still needs testing on a phone. See the [release guide](docs/RELEASING.md).
+> [!WARNING]
+> **The high-severity risk identified in the audit remains open.** This unofficial integration uses Steam's debug mode. Other local programs may be able to access the debugger, which can put your Steam account at risk. Automatic shutdown reduces exposure time. The risk remains while the debugger is active, including if Steam stays in debug mode after Konlyut crashes. To end debug mode, fully exit Steam and launch it normally. Konlyut does not modify games or anti-cheat systems. Valve may still enforce its terms. [Security review](SECURITY_AUDIT.md)
 
 ## Build from source
 
-Install JDK 21 and Android SDK platform 37 with build tools 36.0.0. Set `JAVA_HOME` and `ANDROID_HOME`, or create a local `local.properties` containing `sdk.dir`. The Gradle Wrapper is included.
+You'll need JDK 21. For Android, install the SDK platform and build tools required by Gradle, then set `ANDROID_HOME` or `sdk.dir` in your local `local.properties`. From the project root on Windows:
 
 ```powershell
-cd D:\CurrencyConverter
-.\gradlew.bat assembleDebug testDebugUnitTest lintDebug
+.\gradlew.bat :shared:test :app:assembleDebug :app:testDebugUnitTest :desktopApp:test
+.\gradlew.bat :desktopApp:run
 ```
 
-The app uses Kotlin, Jetpack Compose, and Material 3. Its `applicationId` remains `com.maxim.currency`; the first release version is `1.0.0` (`versionCode` 8). The Release signing key and passwords are not part of this repository. See [development notes](docs/DEVELOPMENT.md) and the [release guide](docs/RELEASING.md) for more detail.
+Android and Windows share the Kotlin conversion core. Private signing material belongs outside the source tree. [Development notes](docs/DEVELOPMENT.md) · [Release guide](docs/RELEASING.md)
 
 ## License
 
-Konlyut's source is available under the [MIT license](LICENSE). Library licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). See the [security review](SECURITY_AUDIT.md).
+Konlyut's source is available under MIT. Dependencies keep their own licenses. [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

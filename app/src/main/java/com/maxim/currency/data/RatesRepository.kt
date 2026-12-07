@@ -1,6 +1,7 @@
 package com.maxim.currency.data
 
 import android.util.AtomicFile
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -12,86 +13,104 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.math.BigDecimal
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-data class RateSnapshot(val rates: Map<String, BigDecimal>, val rateTime: Long, val nextUpdate: Long, val fetchedAt: Long)
-enum class RateError { NETWORK, INVALID, CACHE, LIMITED }
-data class RateState(val snapshot: RateSnapshot? = null, val refreshing: Boolean = false, val error: RateError? = null)
-
-object RatesCodec {
-    fun parse(json: String, fetchedAt: Long): RateSnapshot {
-        require(json.length < 1_000_000)
-        val root = JsonParser.parseString(json).asJsonObject
-        require(root["result"].asString == "success" && root["base_code"].asString == "USD")
-        val rates = root.getAsJsonObject("rates").entrySet().associate { (code, value) ->
-            require(Regex("[A-Z]{3}").matches(code))
-            val decimal = value.asBigDecimal
-            require(decimal.signum() > 0 && decimal.precision() <= 36 && decimal.scale() in -12..18)
-            code to decimal
-        }
-        require(rates.size >= 100 && rates["USD"]?.compareTo(BigDecimal.ONE) == 0)
-        val date = root["time_last_update_unix"].asLong
-        val next = root["time_next_update_unix"].asLong
-        require(date > 1_500_000_000 && date <= fetchedAt + 86_400 && next > date)
-        return RateSnapshot(rates, date, next, fetchedAt)
-    }
-}
-
-/** A single coherent USD snapshot, committed atomically only after validation. No bundled rates. */
+/** Android storage and HTTP adapter for the shared, JVM-compatible source decoders. */
 class RatesRepository(directory: File,
-    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS).build(),
+    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS).build(),
     private val clock: () -> Long = { Instant.now().epochSecond }
 ) {
-    private val file = AtomicFile(File(directory, "rates-v1.json"))
+    private val file = AtomicFile(File(directory, "rates-v2.json"))
+    private val legacy = AtomicFile(File(directory, "rates-v1.json"))
     private val mutex = Mutex()
     private val mutable = MutableStateFlow(RateState())
     val state = mutable.asStateFlow()
+    @Volatile private var preferredSourceId = RateSources.FUN
+    @Volatile private var selectionGeneration = 0L
     private var loaded = false
-    private var lastAttempt = 0L
+    private val lastAttempt = ConcurrentHashMap<String, Long>()
+
+    fun selectSource(id: String): Boolean {
+        val source = RateSources.source(id)
+        if (preferredSourceId == source.id) return false
+        preferredSourceId = source.id
+        selectionGeneration++
+        // A deliberate source switch is not a rapid repeat request for that source.
+        lastAttempt.remove(source.id)
+        return true
+    }
+
     suspend fun refresh(force: Boolean = false, reconnected: Boolean = false) = mutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!loaded) {
-                loaded = true
-                if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) {
-                    runCatching {
-                        val cached = file.openRead().bufferedReader().use { it.readText() }
-                        val root = JsonParser.parseString(cached).asJsonObject
-                        RatesCodec.parse(root["payload"].asString, root["fetchedAt"].asLong)
-                    }.onSuccess { mutable.value = RateState(it) }
-                        .onFailure { mutable.value = RateState(error = RateError.CACHE) }
-                }
-            }
+            if (!loaded) loadCached()
             val now = clock()
+            val selected = preferredSourceId
+            val generation = selectionGeneration
+            val source = RateSources.source(selected)
             val current = mutable.value.snapshot
-            if (now - lastAttempt in 0..59) return@withContext
-            if (!force && current != null && now < current.nextUpdate && now - current.fetchedAt in 0..86_399) return@withContext
-            if (!force && !(reconnected && mutable.value.error == RateError.NETWORK) && now - lastAttempt in 0..899) return@withContext
-            lastAttempt = now
+            val previousAttempt = lastAttempt[selected] ?: 0L
+            if (now - previousAttempt in 0..59) return@withContext
+            val due = current?.let {
+                if (it.timestampPrecision == "date") it.fetchedAt + source.periodSeconds
+                else it.nextUpdate
+            }
+            if (!force && current?.sourceId == selected && due != null && now < due) return@withContext
+            if (!force && !(reconnected && mutable.value.error == RateError.NETWORK) &&
+                now - previousAttempt in 0..899) return@withContext
+            lastAttempt[selected] = now
             mutable.value = mutable.value.copy(refreshing = true, error = null)
+            var failure: RateError? = null
+            // A preferred source is tried first, then one fallback. No parallel request fan-out.
+            val choices = listOf(source, RateSources.all.first { it.id != selected })
             try {
-                client.newCall(Request.Builder().url("https://open.er-api.com/v6/latest/USD").build()).execute().use { response ->
-                    if (response.code == 429) { mutable.value = mutable.value.copy(error = RateError.LIMITED); return@use }
-                    check(response.isSuccessful)
-                    val body = response.body.string()
-                    val snapshot = try { RatesCodec.parse(body, now) } catch (_: Exception) {
-                        mutable.value = mutable.value.copy(error = RateError.INVALID); return@use
-                    }
-                    if (current != null && snapshot.rateTime < current.rateTime) {
-                        mutable.value = mutable.value.copy(error = RateError.INVALID); return@use
-                    }
-                    val json = com.google.gson.JsonObject().apply { addProperty("fetchedAt", now); addProperty("payload", body) }.toString()
-                    val output = file.startWrite()
-                    try { output.write(json.toByteArray(Charsets.UTF_8)); file.finishWrite(output) }
-                    catch (e: Exception) { file.failWrite(output); throw e }
-                    mutable.value = RateState(snapshot, refreshing = true)
+                for (choice in choices) {
+                    if (generation != selectionGeneration || selected != preferredSourceId) return@withContext
+                    try {
+                        val payload = client.newCall(Request.Builder().url(choice.endpoint).build()).execute().use { response ->
+                            if (response.code == 429) { failure = RateError.LIMITED; return@use null }
+                            if (!response.isSuccessful) { failure = RateError.NETWORK; return@use null }
+                            response.body.string().takeIf { it.length < 1_000_000 }
+                        } ?: continue
+                        val snapshot = try { RateSources.parse(choice.id, payload, now) }
+                            catch (_: Exception) { failure = RateError.INVALID; continue }
+                        if (generation != selectionGeneration || selected != preferredSourceId) return@withContext
+                        val old = mutable.value.snapshot
+                        if (old?.sourceId == choice.id && snapshot.rateTime < old.rateTime) {
+                            failure = RateError.INVALID; continue
+                        }
+                        val json = JsonObject().apply {
+                            addProperty("sourceId", choice.id)
+                            addProperty("fetchedAt", now)
+                            addProperty("payload", payload)
+                        }.toString()
+                        val output = file.startWrite()
+                        try { output.write(json.toByteArray(Charsets.UTF_8)); file.finishWrite(output) }
+                        catch (e: Exception) { file.failWrite(output); throw e }
+                        mutable.value = RateState(snapshot, refreshing = true)
+                        return@withContext
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: java.io.IOException) { failure = RateError.NETWORK }
+                    catch (_: Exception) { failure = RateError.INVALID }
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (_: java.io.IOException) { mutable.value = mutable.value.copy(error = RateError.NETWORK) }
-            catch (_: Exception) { mutable.value = mutable.value.copy(error = RateError.INVALID) }
-            finally { mutable.value = mutable.value.copy(refreshing = false) }
+                mutable.value = mutable.value.copy(error = failure ?: RateError.NETWORK)
+            } finally { mutable.value = mutable.value.copy(refreshing = false) }
         }
+    }
+
+    private fun loadCached() {
+        loaded = true
+        fun read(atomic: AtomicFile, source: String?): RateSnapshot? = runCatching {
+            if (!atomic.baseFile.exists() && !File(atomic.baseFile.path + ".bak").exists()) return@runCatching null
+            val root = JsonParser.parseString(atomic.openRead().bufferedReader().use { it.readText() }).asJsonObject
+            val id = source ?: root.get("sourceId")?.asString ?: error("Missing source")
+            RateSources.parse(id, root["payload"].asString, root["fetchedAt"].asLong)
+        }.getOrNull()
+        val cached = read(file, null) ?: read(legacy, RateSources.OPEN_API)
+        if (cached != null) mutable.value = RateState(cached)
+        else if (file.baseFile.exists() || legacy.baseFile.exists())
+            mutable.value = RateState(error = RateError.CACHE)
     }
 }

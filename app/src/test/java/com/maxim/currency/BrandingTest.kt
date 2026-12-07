@@ -22,7 +22,7 @@ class BrandingTest {
         assertEquals("Konlyut: Конвертер валют",localized(Locale.forLanguageTag("ru")))
         assertEquals("Konlyut",context.getString(R.string.short_name))
         assertEquals("com.maxim.currency",BuildConfig.APPLICATION_ID)
-        assertEquals("1.0.0",BuildConfig.VERSION_NAME)
-        assertTrue(BuildConfig.VERSION_CODE>7)
+        assertEquals("1.1.0",BuildConfig.VERSION_NAME)
+        assertTrue(BuildConfig.VERSION_CODE>8)
     }
 }
