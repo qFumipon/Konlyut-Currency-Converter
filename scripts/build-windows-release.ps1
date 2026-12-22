@@ -60,6 +60,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Portable launcher compilation failed.' }
 
     Copy-Item -LiteralPath 'scripts/windows-portable-readme.txt' -Destination (Join-Path $portable 'README.txt')
+    & "$PSScriptRoot/sign-update.ps1" installer $payload $version
+    & "$PSScriptRoot/sign-update.ps1" portable $portable $version
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage.FullName "Konlyut-Windows-Portable-v$version.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($portable, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
@@ -67,6 +69,7 @@ try {
     & $Iscc "/DAppVersion=$version" "/DPayload=$payload" "/DReleaseDir=$($stage.FullName)" 'scripts/konlyut-windows.iss'
     if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }
     Move-Item -LiteralPath (Join-Path $stage.FullName "Konlyut-Windows-v$version.exe") -Destination $output.FullName -Force
+    & "$PSScriptRoot/sign-update.ps1" release $output.FullName $version $payload
     Write-Output "STAGING=$($stage.FullName)"
     Get-ChildItem -LiteralPath $output.FullName -File -Filter "Konlyut-*-v$version.*" |
         Sort-Object Name | ForEach-Object {

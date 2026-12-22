@@ -40,7 +40,9 @@ Choose the release for your platform. [Windows v1.1.5](https://github.com/qFumip
 | `Konlyut-Windows-v1.1.5.exe` | Windows 10 or 11 x64 | Run the installer and choose a folder. A Start menu shortcut is included and a desktop shortcut is optional. |
 | `Konlyut-Windows-Portable-v1.1.5.zip` | Windows 10 or 11 x64 | Extract the whole ZIP to a writable folder and run `Konlyut.exe`. Settings and cached rates live in `data` next to it. |
 
-Windows builds include Java. The Windows files are unsigned, so SmartScreen may show a warning. If Steam holds files in the Portable folder and blocks deletion, fully exit Steam and try again. When updating Portable, close Konlyut and move `data` next to the newly extracted executable.
+Windows builds include Java. The Windows files are unsigned, so SmartScreen may show a warning. If Steam holds files in the Portable folder and blocks deletion, fully exit Steam and try again. **Updating from 1.1.0:** run the 1.1.5 installer once, or extract Portable into a new folder and copy your existing `data` folder while Konlyut is closed.
+
+From Windows 1.1.5 onwards, go to **General → App updates**. Choose automatic checks or check manually. Select **Update** to download the matching package, verify its signed manifest and restart Konlyut in the same folder. You can cancel during the download. Keep the application folder writable. The `.update` file is for the updater and needs no manual installation.
 
 ## Steam integration on Windows
 

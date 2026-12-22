@@ -26,6 +26,36 @@ internal static class KonlyutLauncher
         string app = File.Exists(current) ? current :
             builds.Length > 0 ? builds[0] : Path.Combine(appDirectory, "Konlyut.jar");
 #endif
+#if KONLYUT_RELEASE
+        bool elevated = new System.Security.Principal.WindowsPrincipal(
+            System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(
+            System.Security.Principal.WindowsBuiltInRole.Administrator);
+        string journal = Path.Combine(root, ".konlyut-update");
+        string pending = Path.Combine(journal, "pending");
+        if (File.Exists(pending) && Environment.GetEnvironmentVariable("KONLYUT_UPDATE_START") != File.ReadAllText(pending))
+        {
+            if (elevated) return 1;
+            // Recover only from this installation's backup. A live worker owns the lock.
+            try
+            {
+                string backup = Path.Combine(journal, "previous");
+                foreach (string dir in new[] { journal, backup, Path.Combine(backup, "bin"), Path.Combine(backup, "app") })
+                    if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) return 1;
+#if KONLYUT_PORTABLE
+                const string mode = "portable";
+#else
+                const string mode = "installer";
+#endif
+                var recovery = new ProcessStartInfo(Path.Combine(backup, "bin", "javaw.exe"),
+                    "-cp \"" + Path.Combine(backup, "app", "Konlyut.jar") +
+                    "\" com.maxim.currency.desktop.UpdateWorker " + mode + " 0")
+                    { WorkingDirectory = root, UseShellExecute = false };
+                Process.Start(recovery);
+                return 0;
+            }
+            catch (Exception) { return 1; }
+        }
+#endif
         if (!File.Exists(java) || !File.Exists(app))
         {
             MessageBox.Show("Konlyut runtime or application archive is missing.", "Konlyut");
@@ -40,6 +70,9 @@ internal static class KonlyutLauncher
             options = "-Dkonlyut.distribution=portable \"-Duser.home=" + data + "\" ";
 #elif KONLYUT_RELEASE
             options = "-Dkonlyut.distribution=installer ";
+#endif
+#if KONLYUT_RELEASE
+            if (elevated) options += "-Dkonlyut.elevated=true ";
 #endif
             var process = new ProcessStartInfo(java, options + "-jar \"" + app + "\"")
             {

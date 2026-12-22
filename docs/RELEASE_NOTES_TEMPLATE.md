@@ -16,7 +16,7 @@ For Windows, explain debugging mode, the risk of local access, and how to end th
 
 ## Downloads
 
-List exact asset names, requirements, bundled Java and signature status where applicable.
+Include the signed Konlyut-Windows-vVERSION.update manifest for Windows self-updates. List exact asset names, requirements, bundled Java and signature status where applicable.
 
 ---
 

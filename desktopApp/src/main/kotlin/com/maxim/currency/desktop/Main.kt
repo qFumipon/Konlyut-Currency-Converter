@@ -168,6 +168,9 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     var updateRelease by remember { mutableStateOf<ProductRelease?>(null) }
     var updateStatus by remember { mutableStateOf("") }
     var checkingUpdate by remember { mutableStateOf(false) }
+    var updateDialog by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf<Int?>(null) }
+    var updateResult by remember { mutableStateOf<String?>(null) }
     var exiting by remember { mutableStateOf(false) }
     var stopDialog by remember { mutableStateOf<SteamStopPlan?>(null) }
     var stopError by remember { mutableStateOf<String?>(null) }
@@ -214,7 +217,7 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     }
 
     fun prepareSteamStop(onExit: Boolean) {
-        if (exiting || checkingSteamExit || stopDialog != null || stopError != null) return
+        if (updateProgress != null || exiting || checkingSteamExit || stopDialog != null || stopError != null) return
         stopForExit = onExit
         if (onExit) steamExperiment.pauseLaunches()
         checkingSteamExit = true
@@ -243,13 +246,18 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
         steamPaused = false
     }
     fun checkUpdates() {
-        if (checkingUpdate) return
+        if (checkingUpdate || updateProgress != null || exiting) return
         checkingUpdate = true
         updateStatus = tr(settings.language == "ru" || settings.language == "system" && Locale.getDefault().language == "ru",
             "Проверка обновлений…", "Checking for updates…")
         appScope.launch {
             runCatching { updateService.latest() }.onSuccess { release ->
                 updateRelease = release
+                updateResult = null
+                if (updateService.compatible(release) != null && ReleaseCatalog.compare(release.version, productVersion) > 0) {
+                    updateDialog = true
+                    showMainWindow()
+                }
                 controller.edit { it.copy(lastUpdateCheck = Instant.now().epochSecond) }
                 updateStatus = ""
             }.onFailure { updateStatus = tr(settings.language == "ru" || settings.language == "system" && Locale.getDefault().language == "ru",
@@ -257,6 +265,13 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                 (it.message ?: it.javaClass.simpleName).take(100) }
             checkingUpdate = false
         }
+    }
+    LaunchedEffect(nativeWindow) {
+        val window = nativeWindow ?: return@LaunchedEffect
+        while (!window.isShowing) delay(50)
+        withFrameNanos { }
+        updateResult = runCatching { updateService.startup() }.getOrElse { "failed" }
+        if (updateResult != null) updateDialog = true
     }
     LaunchedEffect(settings.updateMode) {
         if (settings.updateMode == "auto" && (settings.lastUpdateCheck == 0L ||
@@ -451,6 +466,42 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     LaunchedEffect(hotkey, steamHotkey) { restoreShortcuts(migrate = true) }
     LaunchedEffect(screen) { if (shortcutScreen != null && shortcutScreen != screen) cancelShortcutCapture() }
     val russian = settings.language == "ru" || settings.language == "system" && Locale.getDefault().language == "ru"
+    fun installUpdate() {
+        val offer = updateRelease ?: return
+        if (exiting || checkingSteamExit || stopDialog != null || updateProgress != null) return
+        updateService.resetCancellation()
+        updateProgress = 0
+        updateStatus = ""
+        appScope.launch {
+            try {
+                updateService.prepare(offer) { phase ->
+                    appScope.launch(Dispatchers.Main.immediate) { if (updateProgress != null) updateProgress = phase }
+                }
+                updateProgress = -3
+                updateService.handoff()
+                // Updating Konlyut is not a request to stop the user's Steam session.
+                steamExperiment.pauseLaunches()
+                finishExit()
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                updateStatus = tr(russian,"Загрузка отменена.","Download cancelled.")
+                updateProgress = null
+            } catch (e: Exception) {
+                updateStatus = when {
+                    e.message == "elevated" -> tr(russian,"Для обновления запустите Konlyut без прав администратора.",
+                        "Run Konlyut without administrator rights to update.")
+                    e.message == "disk-space" -> tr(russian,"Недостаточно места на диске.","Not enough free disk space.")
+                    e is java.nio.file.FileSystemException || e.message == "unmanaged" ->
+                        tr(russian,"Проверьте права на папку, занятые файлы и свободное место.",
+                            "Check folder permissions, files in use and free space.")
+                    e is java.io.IOException -> tr(russian,"Ошибка загрузки. Проверьте подключение и повторите попытку.",
+                        "Download failed. Check your connection and try again.")
+                    else -> tr(russian,"Не удалось проверить подпись, файлы или установку. Обновление остановлено.",
+                        "Signature, file or installation check failed. Update stopped.")
+                }
+                updateProgress = null
+            }
+        }
+    }
     val locale = if (russian) Locale.forLanguageTag("ru-RU") else Locale.US
     var systemDark by remember { mutableStateOf(WindowsIntegration.systemDark()) }
     LaunchedEffect(Unit) { while (true) { delay(60_000); systemDark = WindowsIntegration.systemDark() } }
@@ -591,7 +642,7 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                         Screen.SETTINGS -> GeneralSettings(controller, settings, russian, palette,
                             editorActive = { themeEditorActive = it }, onEditorEscape = { editorEscape = it }) {
                             AboutSettings(controller, settings, russian, palette, updateService,
-                                updateRelease, updateStatus, checkingUpdate, ::checkUpdates)
+                                updateRelease, updateStatus, checkingUpdate, ::checkUpdates) { updateResult = null; updateStatus = ""; updateDialog = true }
                         }
                         Screen.CURRENCIES -> CurrenciesScreen(controller, settings, rates, russian, palette,
                             back = { screen = Screen.SETTINGS })
@@ -649,6 +700,55 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                         Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp), content = body)
                     }
                 }
+            }
+            if (updateDialog && !checkingSteamExit && stopDialog == null && !exiting) {
+                val phase = updateProgress
+                val result = updateResult
+                val offer = updateRelease
+                fun dismissUpdate() {
+                    if (phase == null) { updateDialog = false; updateResult = null }
+                }
+                DesktopDialog(onDismissRequest = ::dismissUpdate,
+                    title = { Text(tr(russian, "Обновление Konlyut", "Konlyut update")) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (result != null) {
+                                Text(when (result) {
+                                    "success" -> tr(russian,"Установлена версия ","Updated to version ") + productVersion
+                                    "failed" -> tr(russian,"Обновление не удалось. Сохранена прежняя версия.",
+                                        "Update failed. The previous version is in place.")
+                                    else -> tr(russian,"Не удалось подтвердить запуск. Проверьте версию приложения.",
+                                        "Launch was not confirmed. Check the installed version.")
+                                })
+                            } else if (offer != null) {
+                                Text("Konlyut $productVersion → " + offer.version)
+                                if (phase == null) {
+                                    ReleaseLink(russian, offer)
+                                    Text(tr(russian,"После проверки файлов Konlyut автоматически перезапустится. Steam останется открытым.",
+                                        "Konlyut will restart after verification. Steam will stay open."))
+                                    if (updateStatus.isNotBlank()) Text(updateStatus)
+                                } else {
+                                    Text(when (phase) {
+                                        -1 -> tr(russian, "Проверка файлов…", "Verifying files…")
+                                        -2 -> tr(russian, "Подготовка обновления…", "Preparing update…")
+                                        -3 -> tr(russian, "Перезапуск…", "Restarting…")
+                                        else -> tr(russian, "Загрузка", "Downloading") + " $phase%"
+                                    })
+                                    if (phase >= 0) LinearProgressIndicator(progress = { phase / 100f })
+                                    else LinearProgressIndicator()
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (phase == null && result == null && offer != null)
+                            Action(tr(russian,"Обновить","Update"),::installUpdate)
+                        else if (result != null) Action("OK",::dismissUpdate)
+                    },
+                    dismissButton = {
+                        if (phase == null && result == null) Action(tr(russian,"Позже","Later"),::dismissUpdate,secondary=true)
+                        if (phase != null && phase >= 0) Action(tr(russian,"Отмена","Cancel"),updateService::cancel,secondary=true)
+                    })
             }
             if (acceptSteamRisk) SteamRiskDialog(russian, options.closeSteamOnExit, {
                 acceptSteamRisk = false
@@ -953,12 +1053,15 @@ private fun popupPosition(): WindowPosition = runCatching {
     }
 }
 
+@Composable private fun ReleaseLink(russian: Boolean, release: ProductRelease) {
+    Action(tr(russian, "Описание релиза", "Release notes"), {
+        runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI("https://github.com/$REPOSITORY/releases/tag/" + release.tag)) }
+    }, secondary = true)
+}
+
 @Composable private fun AboutSettings(controller: DesktopController, settings: UserSettings,
     russian: Boolean, p: DesktopPalette, updates: DesktopUpdates, release: ProductRelease?,
-    status: String, checking: Boolean, check: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var downloading by remember { mutableStateOf(false) }
-    var downloadStatus by remember { mutableStateOf<String?>(null) }
+    status: String, checking: Boolean, check: () -> Unit, update: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Konlyut $productVersion", color = p[ColorRole.TEXT])
         Text(tr(russian, "Обновления приложения", "App updates"),
@@ -983,30 +1086,10 @@ private fun popupPosition(): WindowPosition = runCatching {
                     "No compatible update has been published for this Windows build."), p)
                 else {
                     Text(compatible.name, color = p[ColorRole.MUTED])
-                    Text(if (SteamBuild.portable) tr(russian,
-                        "Распакуйте обновление в новую папку. Закройте Konlyut и перенесите папку data рядом с новым Konlyut.exe.",
-                        "Extract to a new folder. Close Konlyut and move the data folder next to the new Konlyut.exe.")
-                    else tr(russian, "Закройте Konlyut и запустите скачанный установщик.",
-                        "Close Konlyut and run the downloaded installer."), color = p[ColorRole.MUTED])
-                    Action(tr(russian, "Скачать обновление", "Download update"), {
-                        val picker = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
-                        if (picker.showSaveDialog(KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow) ==
-                            JFileChooser.APPROVE_OPTION) {
-                            downloading = true
-                            downloadStatus = null
-                            scope.launch {
-                                try {
-                                    val ready = updates.downloadVerified(compatible, release, picker.selectedFile.toPath())
-                                    downloadStatus = tr(russian, "Файл проверен и сохранён. ", "File verified and saved. ") + ready
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                catch (_: Exception) {
-                                    downloadStatus = tr(russian, "Не удалось скачать или проверить обновление.",
-                                        "Could not download or verify the update.")
-                                } finally { downloading = false }
-                            }
-                        }
-                    }, enabled = !downloading)
-                    downloadStatus?.let { Text(it, color = p[ColorRole.MUTED]) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action(tr(russian, "Обновить", "Update"), update, enabled = !checking)
+                        ReleaseLink(russian, release)
+                    }
                 }
             }
         }

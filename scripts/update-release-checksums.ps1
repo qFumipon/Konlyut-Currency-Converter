@@ -4,7 +4,7 @@ $version = (Get-Content -Raw -LiteralPath (Join-Path $root 'desktopApp/version.t
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Windows version.' }
 $androidVersion = (ConvertFrom-StringData (Get-Content -Raw -LiteralPath (Join-Path $root 'gradle.properties')))['konlyut.productVersion']
 $folder = Join-Path $root "Release/$version"
-$names = @("Konlyut-Windows-Portable-v$version.zip", "Konlyut-Windows-v$version.exe")
+$names = @("Konlyut-Windows-Portable-v$version.zip", "Konlyut-Windows-v$version.exe", "Konlyut-Windows-v$version.update")
 if ($androidVersion -eq $version) { $names += "Konlyut-Android-v$version.apk" }
 $lines = foreach ($name in $names) {
     $path = Join-Path $folder $name
