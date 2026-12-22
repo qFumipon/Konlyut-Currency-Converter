@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal data class SteamTarget(val url: URI, val socket: URI, val pid: Long?)
 internal data class SteamProbe(val state: String, val target: SteamTarget? = null, val detail: String = "",
-    val pages: List<SteamTarget> = listOfNotNull(target))
+    val pages: List<SteamTarget> = listOfNotNull(target), val debugClient: ProcessImage? = null,
+    val debugHelper: ProcessImage? = null)
 internal data class SteamListenerCheck(val state: String, val detail: String = "",
     val host: String? = null, val pid: Long? = null, val session: SteamDebugSession? = null)
 internal data class SteamOwnerSnapshot(val executable: String?, val commandLine: String?,
@@ -104,6 +105,7 @@ private fun fileNameIs(path: String, expected: String): Boolean = runCatching {
 }.getOrDefault(false)
 
 internal interface StoreConnection {
+    fun listenerHint(): Set<ListenerHint>? = null
     fun probe(): SteamProbe
     fun debugListener(): SteamListenerCheck = SteamListenerCheck("debug_port_missing")
     fun disconnect() {}
@@ -119,24 +121,43 @@ internal class SteamCdp(private val port: Int = 8080,
 
     private data class SocketOwner(val endpoint: URI, val pid: Long?)
     private fun SteamTarget.owner() = SocketOwner(socket,pid)
-    private val connections = mutableMapOf<SocketOwner, PageSocket>()
+    private val connections = java.util.concurrent.ConcurrentHashMap<SocketOwner, PageSocket>()
+
+    override fun listenerHint() = steamListenerHint(port)
 
     override fun disconnect() {
-        connections.values.forEach { it.socket.abort() }
-        connections.clear()
+        connections.forEach { (key, page) ->
+            if (connections.remove(key, page)) {
+                page.answer?.completeExceptionally(IllegalStateException("page_socket_closed"))
+                page.socket.abort()
+            }
+        }
     }
 
-    override fun debugListener() = listenerCheck()
+    override fun debugListener(): SteamListenerCheck {
+        val trace = recoveryTrace ?: return listenerCheck()
+        val started = System.nanoTime()
+        val listener = listenerCheck()
+        val step = listener.detail.substringAfter("step=", "").substringBefore(';')
+        val reason = when (step) {
+            "netstat_missing","netstat_start","netstat_wait","netstat","netstat_read","netstat_output_limit","netstat_empty",
+            "steam_search","owner_pid","owner_info","parent_info" -> step
+            else -> safeSteamState(listener.state)
+        }
+        trace.event("port_check", reason, if (listener.state == "connected") "PASS" else "FAIL",
+            "durationMs" to (System.nanoTime() - started) / 1_000_000, "port" to port.toLong())
+        return listener
+    }
 
     override fun probe(): SteamProbe {
-        val result = verifiedProbe()
+        val listener = debugListener()
+        val result = verifiedProbe(listener).copy(debugClient = listener.session?.client, debugHelper = listener.session?.helper)
         val currentOwners = result.pages.map { it.owner() }.toSet()
-        connections.keys.toList().filterNot { it in currentOwners }.forEach { connections.remove(it)?.socket?.abort() }
+        connections.keys.forEach { if (it !in currentOwners) connections.remove(it)?.socket?.abort() }
         return result
     }
 
-    private fun verifiedProbe(): SteamProbe {
-        val listener = listenerCheck()
+    private fun verifiedProbe(listener: SteamListenerCheck): SteamProbe {
         if (listener.state != "connected") return SteamProbe(listener.state, detail = listener.detail)
         val host = listener.host ?: return SteamProbe("process_info_unavailable", detail = listener.detail)
         if (listener.pid == null || listener.pid <= 0 || host !in setOf("::1", "127.0.0.1"))
@@ -145,12 +166,16 @@ internal class SteamCdp(private val port: Int = 8080,
         return runCatching {
             val request = HttpRequest.newBuilder(URI.create("http://$endpointHost:$port/json/list"))
                 .timeout(Duration.ofSeconds(3)).GET().build()
-            val pending = client.sendAsync(request, boundedBody(65_536))
-            val response = try { pending.get(3, TimeUnit.SECONDS) } finally { pending.cancel(true) }
+            val response = timedSteamCheck("cdp_http") {
+                val pending = client.sendAsync(request, boundedBody(65_536))
+                try { pending.get(3, TimeUnit.SECONDS) } finally { pending.cancel(true) }
+            }
             if (response.statusCode() != 200) return SteamProbe("cdp_unavailable",
                 detail = "httpStatus=${response.statusCode()};${listener.detail}")
             val bytes = response.body()
-            if (listenerCheck().let { it.state != "connected" || it.pid != listener.pid || it.host != host })
+            if (!debugListener().let { it.state == "connected" && it.pid == listener.pid && it.host == host &&
+                    it.session == listener.session }
+                    .checkedBy("cdp_recheck", "listener_changed"))
                 return SteamProbe("security_rejected", detail = "listener_changed")
             val targets = runCatching { JsonParser.parseString(bytes.toString(Charsets.UTF_8)).asJsonArray }
                 .getOrElse { return SteamProbe("cdp_incompatible_response", detail = "invalid_target_list") }
@@ -167,6 +192,9 @@ internal class SteamCdp(private val port: Int = 8080,
                 val pathOnly = if (rawPath.startsWith("/wishlist")) "/wishlist/" else rawPath
                 pages += SteamTarget(URI.create("https://store.steampowered.com" + pathOnly), socket, listener.pid)
             }
+            recoveryTrace?.event("page_filter", if (invalidPublicSocket) "invalid_page_socket" else "public_store_only",
+                if (invalidPublicSocket) "FAIL" else "PASS", "totalTargets" to targets.size().toLong(),
+                "accepted" to pages.size.toLong())
             if (pages.isNotEmpty()) SteamProbe("connected", pages.first(), listener.detail, pages.distinctBy { it.socket }.take(8))
             else if (invalidPublicSocket) SteamProbe("cdp_incompatible_response", detail = "invalid_page_socket")
             else SteamProbe("no_public_app", detail = "${listener.detail};targets=${targets.size()}")
@@ -212,17 +240,19 @@ internal class SteamCdp(private val port: Int = 8080,
             return reply.getAsJsonObject("result")?.getAsJsonObject("result")
                 ?.getAsJsonObject("value") ?: error("cdp_invalid_response")
         } catch (failure: Exception) {
-            connections.remove(owner)?.socket?.abort()
+            connections.remove(owner, connection)
+            connection.socket.abort()
             throw failure
         } finally { connection.answer = null }
     }
 
     private fun openPage(target: SteamTarget): PageSocket {
         fun verify() {
-            val owner = listenerCheck()
+            val owner = debugListener()
             val host = owner.host ?: error("listener_changed")
-            if (owner.state != "connected" || owner.pid != target.pid ||
-                checkedSocket(target.socket.toString(), port, host) != target.socket) error("listener_changed")
+            if (!(owner.state == "connected" && owner.pid == target.pid &&
+                checkedSocket(target.socket.toString(), port, host) == target.socket)
+                    .checkedBy("socket_owner", "listener_changed")) error("listener_changed")
         }
         verify()
         val page = PageSocket()
@@ -290,7 +320,21 @@ internal fun checkedSocket(raw: String, port: Int, host: String = "127.0.0.1"): 
 // Cache positive signatures only while both verified process instances are unchanged.
 internal data class ProcessImage(val pid: Long, val start: java.time.Instant, val file: Path)
 internal data class SteamDebugSession(val client: ProcessImage, val helper: ProcessImage)
-@Volatile private var signedOwner: SteamDebugSession? = null
+internal data class SteamOwnerStamp(val session: SteamDebugSession, val files: List<FileStamp>)
+internal data class FileStamp(val created: java.nio.file.attribute.FileTime, val modified: java.nio.file.attribute.FileTime,
+    val size: Long, val key: Any?)
+
+internal fun steamOwnerStamp(session: SteamDebugSession): SteamOwnerStamp? = runCatching {
+    SteamOwnerStamp(session, listOf(session.client.file, session.helper.file).map { file ->
+        val attrs = java.nio.file.Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java,
+            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        if (!attrs.isRegularFile) return null
+        FileStamp(attrs.creationTime(), attrs.lastModifiedTime(), attrs.size(), attrs.fileKey())
+    })
+}.getOrNull()
+
+@Volatile private var signedOwner: SteamOwnerStamp? = null
+private data class OwnerCheck(val session: SteamDebugSession, val arguments: CimFlagResult?)
 
 internal fun signedSteamOwner(client: Path, helper: Path, signedByValve: (Path) -> Boolean): Boolean =
     signedByValve(client) && signedByValve(helper)
@@ -299,22 +343,35 @@ internal fun installedHelper(helper: Path, parent: Path, registered: List<Path>)
     parent in registered && helper.fileName.toString().equals("steamwebhelper.exe", true) &&
         helper.startsWith(parent.resolveSibling("bin").resolve("cef"))
 
-private fun registeredOwnerCheck(snapshot: SteamOwnerSnapshot, owner: ProcessHandle): SteamDebugSession? = runCatching {
+private fun registeredOwnerCheck(snapshot: SteamOwnerSnapshot, owner: ProcessHandle, cimPort: Int?): OwnerCheck? = runCatching {
     val parent = generateSequence(owner.parent().orElse(null)) { it.parent().orElse(null) }.take(8)
         .firstOrNull { fileNameIs(it.info().command().orElse(""), "steam.exe") }
         ?: return null
     val info = parent.info()
     val path = Path.of(info.command().orElseThrow()).toRealPath()
     val helper = Path.of(requireNotNull(snapshot.executable)).toRealPath()
-    if (!installedHelper(helper, path, SteamInstallation.registeredPaths())) return null
+    if (!installedHelper(helper, path, SteamInstallation.registeredPaths())
+            .checkedBy("owner_installation", "unregistered_client_or_helper")) return null
     val images = SteamDebugSession(ProcessImage(parent.pid(), info.startInstant().orElseThrow(), path),
         ProcessImage(owner.pid(), owner.info().startInstant().orElseThrow(), helper))
-    if (signedOwner != images) {
-        if (!signedSteamOwner(path, helper, SteamInstallation::signedByValve)) return null
-        signedOwner = images
-    }
-    images.takeIf { parent.isAlive && owner.isAlive }
-}.getOrNull()
+    val stamp = steamOwnerStamp(images) ?: return null
+    val previous = signedOwner
+    var arguments: CimFlagResult? = null
+    if (previous != stamp) {
+        recoveryTrace?.event("signature_cache", when {
+            previous == null -> "empty"
+            previous.session != images -> "process_changed"
+            else -> "file_changed"
+        }, "SKIPPED")
+        if (cimPort != null) {
+            arguments = verifySteamIdentityBatch(path, images.helper, cimPort) ?: return null
+        } else if (!SteamInstallation.signedPair(path, helper)) return null
+        if (steamOwnerStamp(images) != stamp) return null
+        signedOwner = stamp
+    } else recoveryTrace?.event("owner_signatures", "verified_cache")
+    OwnerCheck(images, arguments).takeIf { parent.isAlive.checkedBy("owner_parent", "client_exited") &&
+        owner.isAlive.checkedBy("owner_helper", "helper_exited") }
+}.onFailure { recoveryTrace?.event("owner_identity", "image_unavailable", "UNKNOWN") }.getOrNull()
 
 /** Drain output while netstat runs: waiting before reading can fill its pipe and hit the timeout. */
 private fun steamListenerCheck(port: Int): SteamListenerCheck {
@@ -328,12 +385,14 @@ private fun steamListenerCheck(port: Int): SteamListenerCheck {
         return SteamListenerCheck("diagnostic_command_failed", "step=netstat_start;error=${failure.javaClass.simpleName}")
     }
     val matches = StringBuilder()
+    val sawTcp = AtomicBoolean(false)
     val overflow = AtomicBoolean(false)
     val readError = AtomicReference<String?>(null)
     val reader = Thread({
         try {
             process.inputStream.bufferedReader().useLines { lines ->
                 lines.forEach { line ->
+                    if (!sawTcp.get() && line.trimStart().startsWith("TCP ", true)) sawTcp.set(true)
                     if (line.contains(":$port")) {
                         if (matches.length < 100_000) matches.appendLine(line) else overflow.set(true)
                     }
@@ -358,14 +417,17 @@ private fun steamListenerCheck(port: Int): SteamListenerCheck {
             "step=netstat_read;exit=${process.exitValue()};error=${readError.get() ?: "none"};durationMs=${elapsed()}")
     if (overflow.get()) return SteamListenerCheck("diagnostic_command_failed",
         "step=netstat_output_limit;durationMs=${elapsed()}")
+    if (!sawTcp.get()) return SteamListenerCheck("diagnostic_command_failed", "step=netstat_empty")
     val scanned = scanListeners(matches.toString(), port)
+    recoveryTrace?.event("netstat", safeSteamState(scanned.state), if (scanned.state == "connected") "PASS" else "FAIL",
+        "durationMs" to elapsed(), "pid" to (scanned.pid ?: -1L))
     val detail = "${scanned.detail};netstatMs=${elapsed()}"
     if (scanned.state != "connected") {
         if (scanned.state != "debug_port_missing") return scanned.copy(detail = detail)
         val running = try {
-            ProcessHandle.allProcesses().use { all ->
+            timedSteamCheck("missing_port_process_scan") { ProcessHandle.allProcesses().use { all ->
                 all.anyMatch { fileNameIs(it.info().command().orElse(""), "steam.exe") }
-            }
+            } }
         } catch (failure: Exception) {
             return SteamListenerCheck("process_info_unavailable", "$detail;step=steam_search;error=${failure.javaClass.simpleName}")
         }
@@ -387,16 +449,32 @@ private fun steamListenerCheck(port: Int): SteamListenerCheck {
         runCatching { info.commandLine().orElse(null)?.takeIf(String::isNotBlank) }.getOrNull(),
         ancestors, runCatching { info.arguments().orElse(null)?.toList()?.takeIf { it.isNotEmpty() } }.getOrNull())
     val basicIdentity = verifySteamIdentity(snapshot)
-    val session = if (basicIdentity == null) registeredOwnerCheck(snapshot, owner) else null
-    val identityReason = basicIdentity ?: if (session == null) "owner_not_steam" else null
+    recoveryTrace?.event("process_ancestry", basicIdentity ?: "verified", if (basicIdentity == null) "PASS" else "FAIL")
     val jvmFlag = when {
         snapshot.commandLine != null -> debugPortInCommand(snapshot.commandLine, port)
         snapshot.arguments != null -> snapshot.arguments.any { it.equals("--remote-debugging-port=$port", true) }
         else -> null
     }
-    val cim = if (identityReason == null && jvmFlag == null)
-        checkSteamCimArguments(scanned.pid!!, port, snapshot.executable!!) else null
+    val check = if (basicIdentity == null) timedSteamCheck("registered_owner") {
+        registeredOwnerCheck(snapshot, owner, port.takeIf { jvmFlag == null })
+    } else null
+    val session = check?.session
+    if (session != null) recoveryTrace?.let {
+        it.log.process(it.id, false, session.client.pid, session.client.start.toEpochMilli())
+        it.log.process(it.id, true, session.helper.pid, session.helper.start.toEpochMilli())
+    }
+    val identityReason = basicIdentity ?: if (session == null) "owner_not_steam" else null
+    // Arguments from the current signed batch only. The post-HTTP check always
+    // obtains its own listener snapshot and command evidence.
+    val cim = if (identityReason == null && jvmFlag == null) check?.arguments ?:
+        timedSteamCheck("cim_query") { checkSteamCimArguments(scanned.pid!!, port, snapshot.executable!!) } else null
     val reason = identityReason ?: resolveDebugFlag(jvmFlag, cim)
+    recoveryTrace?.event("debug_arguments", cim?.state ?: when (jvmFlag) {
+        true -> "jvm_confirmed"
+        false -> "jvm_flag_missing"
+        null -> "identity_unconfirmed"
+    }, if (identityReason != null) "SKIPPED" else if (reason == null) "PASS" else "FAIL",
+        "durationMs" to (cim?.durationMs ?: 0L))
     val processMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - ownerStarted)
     val argumentDetail = "argumentSource=${when {
         jvmFlag != null -> if (snapshot.commandLine != null) "jvm_command" else "jvm_arguments"

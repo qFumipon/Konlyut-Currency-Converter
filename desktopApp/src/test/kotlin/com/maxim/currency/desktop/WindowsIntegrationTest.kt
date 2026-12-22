@@ -8,13 +8,13 @@ import java.util.Base64
 
 class WindowsIntegrationTest {
     @Test fun preferencesSurviveRestartAndOldKeypadSettingIsIgnored() {
-        val saved = DesktopPreferences(expandSettings = true, minimizeToTray = true,
+        val saved = DesktopPreferences(minimizeToTray = true,
             hotkeyEnabled = true, hotkey = "Ctrl+Shift+F8", x = -1400, y = 180, width = 620, height = 750)
         assertEquals(saved, DesktopPreferences.decode(saved.encode()))
         assertEquals(DesktopPreferences(), DesktopPreferences.decode("{\"keypad\":false}"))
         assertEquals(DesktopPreferences(), DesktopPreferences.decode("{invalid"))
         val migrated = DesktopPreferences.decode("{\"alwaysOnTop\":true,\"width\":520,\"height\":640}")
-        assertFalse(migrated.expandSettings)
+        assertFalse(migrated.encode().contains("expandSettings"))
         assertFalse(migrated.encode().contains("alwaysOnTop"))
         assertNull(migrated.width)
         assertNull(migrated.height)
@@ -101,11 +101,9 @@ class WindowsIntegrationTest {
         assertNull(key(released, java.awt.event.KeyEvent.VK_C))
     }
 
-    @Test fun integratedBuildUsesItsOwnWindowsProfile() {
-        assertEquals("Konlyut", windowsProfileName(integratedTest = false, experimental = false))
-        assertEquals("Konlyut Steam Test", windowsProfileName(integratedTest = false, experimental = true))
-        assertEquals("Konlyut Integrated Test", windowsProfileName(integratedTest = true, experimental = false))
-        assertEquals("Konlyut Integrated Test", windowsProfileName(integratedTest = true, experimental = true))
+    @Test fun releaseUsesExistingProfile() {
+        assertEquals("Konlyut", SteamBuild.dataDirectoryName)
+        assertEquals("Konlyut", SteamBuild.productName)
     }
 
     @Test fun globalShortcutConflictsUseWindowsModifierAndKeyIdentity() {

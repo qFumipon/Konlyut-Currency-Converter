@@ -159,7 +159,6 @@ internal object WindowsIntegration {
     fun setAutoStart(enabled: Boolean): String? = runCatching {
         val entry = when {
             SteamBuild.portable -> "KonlyutPortable"
-            SteamBuild.integratedTest -> "KonlyutIntegratedTest"
             else -> "Konlyut"
         }
         if (enabled) {

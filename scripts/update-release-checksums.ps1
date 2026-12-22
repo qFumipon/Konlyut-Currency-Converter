@@ -1,8 +1,11 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$version = (ConvertFrom-StringData (Get-Content -Raw -LiteralPath (Join-Path $root 'gradle.properties')))['konlyut.productVersion']
+$version = (Get-Content -Raw -LiteralPath (Join-Path $root 'desktopApp/version.txt')).Trim()
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Windows version.' }
+$androidVersion = (ConvertFrom-StringData (Get-Content -Raw -LiteralPath (Join-Path $root 'gradle.properties')))['konlyut.productVersion']
 $folder = Join-Path $root "Release/$version"
-$names = @("Konlyut-Android-v$version.apk", "Konlyut-Windows-Portable-v$version.zip", "Konlyut-Windows-v$version.exe")
+$names = @("Konlyut-Windows-Portable-v$version.zip", "Konlyut-Windows-v$version.exe")
+if ($androidVersion -eq $version) { $names += "Konlyut-Android-v$version.apk" }
 $lines = foreach ($name in $names) {
     $path = Join-Path $folder $name
     if (Test-Path -LiteralPath $path -PathType Leaf) {

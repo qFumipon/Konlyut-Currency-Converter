@@ -40,8 +40,6 @@ internal static class KonlyutLauncher
             options = "-Dkonlyut.distribution=portable \"-Duser.home=" + data + "\" ";
 #elif KONLYUT_RELEASE
             options = "-Dkonlyut.distribution=installer ";
-#elif KONLYUT_INTEGRATED_TEST
-            options = "-Dkonlyut.integratedTest=true ";
 #endif
             var process = new ProcessStartInfo(java, options + "-jar \"" + app + "\"")
             {

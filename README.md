@@ -26,25 +26,27 @@ There are no ads, subscriptions, required accounts, or built-in analytics.
 - Use light, dark, or custom themes. Import and export themes between Android and Windows.
 - Use either Russian or English and check for updates automatically or on demand through GitHub Releases.
 
-**Windows** has a desktop layout, a system tray icon, optional startup with Windows, and global shortcuts. The default `Ctrl+Alt+C` converts selected text. The installer and Portable edition both bundle Java.
+**Windows** has a desktop layout, a system tray icon, optional startup with Windows, and global shortcuts. The default `Ctrl+Alt+C` converts selected text. The installer and Portable edition both bundle Java. Collapse the sidebar when you need more space. Use the zoom button next to Settings to scale the main screen from 75% to 150%.
 
 **Android** has a phone layout and handles selected, shared, or pasted text. Settings let you choose where the text conversion result appears. Custom themes and saved currency choices are available on Android too.
 
 ## Download and install
 
-Open GitHub Releases and use the file for your platform. [GitHub Releases](https://github.com/qFumipon/Konlyut-Currency-Converter/releases)
+Choose the release for your platform. [Windows v1.1.5](https://github.com/qFumipon/Konlyut-Currency-Converter/releases/tag/v1.1.5) · [Android v1.1.0](https://github.com/qFumipon/Konlyut-Currency-Converter/releases/tag/v1.1.0)
 
 | File | Requirements | How to install |
 | --- | --- | --- |
 | `Konlyut-v1.1.0.apk` | Android 8.0 or later | Open the APK and confirm installation in Android. The official 1.0.0 app can be updated in place without uninstalling it first. |
-| `Konlyut-Windows-v1.1.0.exe` | Windows 10 or 11 x64 | Run the installer and choose a folder. A Start menu shortcut is included and a desktop shortcut is optional. |
-| `Konlyut-Windows-Portable-v1.1.0.zip` | Windows 10 or 11 x64 | Extract the whole ZIP to a writable folder and run `Konlyut.exe`. Settings and cached rates live in `data` next to it. |
+| `Konlyut-Windows-v1.1.5.exe` | Windows 10 or 11 x64 | Run the installer and choose a folder. A Start menu shortcut is included and a desktop shortcut is optional. |
+| `Konlyut-Windows-Portable-v1.1.5.zip` | Windows 10 or 11 x64 | Extract the whole ZIP to a writable folder and run `Konlyut.exe`. Settings and cached rates live in `data` next to it. |
 
 Windows builds include Java. The Windows files are unsigned, so SmartScreen may show a warning. If Steam holds files in the Portable folder and blocks deletion, fully exit Steam and try again. When updating Portable, close Konlyut and move `data` next to the newly extracted executable.
 
 ## Steam integration on Windows
 
 If you want, Konlyut can show converted prices directly in the official Steam client's store. It's off by default and asks for consent when first enabled. You can choose the display currency, color, size, and position. Discounted prices are supported, and converting the original price before a discount is optional. `Ctrl+Alt+X` shows or hides converted prices. On first use, the display currency comes from your Windows regional settings. Automatic shutdown is on by default and applies when you fully exit Konlyut, provided it launched the debug session and the shutdown checks pass. You can turn off the informational reminder if Steam is left running.
+
+When integration is enabled, Konlyut converts prices across the loaded page by default, including prices outside the viewport. If you previously turned off full-page conversion, it stays off. Standard placement adapts to each price block. Dedicated DLC pages are supported. Konlyut tries to reconnect after Steam restarts, account changes, or Windows sign-in. If Steam needs to restart, Konlyut runs safety checks first.
 
 > [!WARNING]
 > **The high-severity risk identified in the audit remains open.** This unofficial integration uses Steam's debug mode. Other local programs may be able to access the debugger, which can put your Steam account at risk. Automatic shutdown reduces exposure time. The risk remains while the debugger is active, including if Steam stays in debug mode after Konlyut crashes. To end debug mode, fully exit Steam and launch it normally. Konlyut does not modify games or anti-cheat systems. Valve may still enforce its terms. [Security review](SECURITY_AUDIT.md)

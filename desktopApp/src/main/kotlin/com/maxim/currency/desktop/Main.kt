@@ -9,15 +9,24 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.Density
 import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Storefront
@@ -32,10 +41,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -57,11 +71,10 @@ import com.maxim.currency.data.*
 import com.maxim.currency.domain.*
 import com.maxim.currency.desktop.steam.SteamExperiment
 import com.maxim.currency.desktop.steam.SteamOutcome
-import com.maxim.currency.desktop.steam.SteamPreferences
+import com.maxim.currency.desktop.steam.PricePlacement
+import com.maxim.currency.desktop.steam.validSteamColor
 import com.maxim.currency.desktop.steam.SteamStopPlan
 import com.maxim.currency.desktop.steam.SteamStopState
-import com.maxim.currency.desktop.steam.steamCurrencyLabel
-import com.maxim.currency.desktop.steam.validSteamColor
 import com.maxim.currency.desktop.steam.DEFAULT_STEAM_SHORTCUT
 import com.maxim.currency.desktop.steam.migrateSteamShortcut
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +111,7 @@ import java.nio.file.Files
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 
-internal enum class Screen { HOME, SETTINGS, CURRENCIES, RATES, APPEARANCE, TEXT_CONVERSION, REMEMBERED, STEAM, ABOUT }
+internal enum class Screen { HOME, SETTINGS, CURRENCIES, RATES, TEXT_CONVERSION, REMEMBERED, STEAM }
 
 private data class ExternalResult(val amount: BigDecimal, val code: String, val values: List<Pair<String, String>>)
 private data class CurrencyChoice(val amount: BigDecimal, val token: String, val codes: List<String>)
@@ -113,30 +126,29 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     try { application {
     val controller = remember { DesktopController() }
     val steamExperiment = remember(controller) { createSteam(controller) }
-    var screen by remember { mutableStateOf(if (SteamBuild.testOption("SECOND_MONITOR") == "1")
-        runCatching { Screen.valueOf(SteamBuild.testOption("SCREEN") ?: "HOME") }.getOrDefault(Screen.HOME)
-        else Screen.HOME) }
+    var screen by remember { mutableStateOf(Screen.HOME) }
     val settings by controller.settings.collectAsState()
     val input by controller.input.collectAsState()
     val rates by controller.rates.collectAsState()
     val options by steamExperiment.config.collectAsState()
     val hidden by steamExperiment.pricesHidden.collectAsState()
     var steamPaused by remember { mutableStateOf(false) }
+    LaunchedEffect(options.active, steamPaused) {
+        if (!steamPaused) withContext(Dispatchers.IO) { steamExperiment.watch() }
+    }
     LaunchedEffect(options, rates.snapshot, hidden, steamPaused) {
-        if (steamPaused) return@LaunchedEffect
-        var pause = 5_000L
-        do {
-            val result = withContext(Dispatchers.IO) { steamExperiment.cycle() }
-            if (!options.active) break
-            pause = when (result.state) {
-                "connected", "page_changed" -> 75L
-                "prices_hidden" -> 2_000L
-                "steam_exiting", "starting", "no_public_app" -> 3_000L
-                "steam_not_running", "not_installed" -> 15_000L
-                else -> (pause * 2).coerceAtMost(60_000L)
+        steamExperiment.recoveryLog?.schedulerWake(options, rates.snapshot, hidden, steamPaused)
+        if (!steamPaused && options.active) withContext(Dispatchers.IO) {
+            while (true) {
+                val result = steamExperiment.renderPrices()
+                delay(if (result?.morePrices == true) 1L else when (result?.state) {
+                    "connected", "page_changed" -> 75L
+                    "prices_hidden" -> 2_000L
+                    null -> 250L
+                    else -> 1_000L
+                })
             }
-            delay(pause)
-        } while (true)
+        }
     }
     DisposableEffect(steamExperiment) { onDispose { steamExperiment.close() } }
     val desktop by controller.desktop.collectAsState()
@@ -148,11 +160,7 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     }
     var shortcutError by remember { mutableStateOf<String?>(null) }
     var externalError by remember { mutableStateOf<String?>(null) }
-    var popup by remember { mutableStateOf<ExternalResult?>(
-        if (SteamBuild.testOption("SECOND_MONITOR") == "1" &&
-            SteamBuild.testOption("POPUP") == "1")
-            ExternalResult(BigDecimal("218.0808"), "RUB", listOf("USD" to "2,63", "EUR" to "2,42",
-                "RUB" to "218,08", "KZT" to "1 201,56")) else null) }
+    var popup by remember { mutableStateOf<ExternalResult?>(null) }
     var trayIcon by remember { mutableStateOf<TrayIcon?>(null) }
     val conversionGeneration = remember { ConversionRequestGate() }
     val updateService = remember { DesktopUpdates(SteamBuild.distribution) }
@@ -208,10 +216,11 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     fun prepareSteamStop(onExit: Boolean) {
         if (exiting || checkingSteamExit || stopDialog != null || stopError != null) return
         stopForExit = onExit
+        if (onExit) steamExperiment.pauseLaunches()
         checkingSteamExit = true
         appScope.launch {
             val plan = withContext(Dispatchers.IO) {
-                if (!onExit) steamExperiment.cycle()
+                if (!onExit) steamExperiment.cycle("disable_cleanup")
                 // A clean profile has no Konlyut Steam session to manage.
                 if (onExit && !options.acceptedWarning && !steamExperiment.shouldCheckRemainingSessionAtStartup)
                     SteamStopPlan(SteamStopState.NONE)
@@ -221,7 +230,7 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
             when (plan.state) {
                 SteamStopState.NONE -> if (onExit) finishExit()
                 SteamStopState.AUTOMATIC -> stopSteam(plan, false)
-                else -> { stopDialog = plan; showMainWindow() }
+                else -> { steamPaused = true; stopDialog = plan; showMainWindow() }
             }
         }
     }
@@ -230,6 +239,7 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     fun dismissSteamStop() {
         stopDialog = null
         stopError = null
+        if (stopForExit) steamExperiment.resumeLaunches()
         steamPaused = false
     }
     fun checkUpdates() {
@@ -249,15 +259,12 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
         }
     }
     LaunchedEffect(settings.updateMode) {
-        if (!SteamBuild.experimental && !SteamBuild.integratedTest && settings.updateMode == "auto" && (settings.lastUpdateCheck == 0L ||
+        if (settings.updateMode == "auto" && (settings.lastUpdateCheck == 0L ||
             Instant.now().epochSecond - settings.lastUpdateCheck >= 86_400)) checkUpdates()
     }
     val conversionHistory = remember { mutableStateListOf<TextConversionDiagnostic>() }
     var pendingCurrency by remember { mutableStateOf<CurrencyChoice?>(null) }
-    var popupChoice by remember { mutableStateOf<CurrencyChoice?>(
-        if (SteamBuild.testOption("SECOND_MONITOR") == "1" &&
-            SteamBuild.testOption("CHOICE") == "1")
-            CurrencyChoice(BigDecimal("25999"), "руб.", listOf("BYN", "RUB")) else null) }
+    var popupChoice by remember { mutableStateOf<CurrencyChoice?>(null) }
     var shortcutScreen by remember { mutableStateOf<Screen?>(null) }
     val capturingShortcut = shortcutScreen != null
     var steamShortcutError by remember { mutableStateOf<String?>(null) }
@@ -450,33 +457,31 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
     LaunchedEffect(desktop.autoStart) {
         if (desktop.autoStart && !SteamBuild.portable) WindowsIntegration.setAutoStart(true)
     }
-    val mode = if (SteamBuild.testOption("SECOND_MONITOR") == "1" &&
-        SteamBuild.testOption("LIGHT") == "1") "light"
-        else if (settings.presetId != "default" && settings.preset.mode != "system") settings.preset.mode else settings.theme
+    val mode = if (settings.presetId != "default" && settings.preset.mode != "system") settings.preset.mode else settings.theme
     val palette = DesktopPalette(settings.preset, if (mode == "system") systemDark else mode == "dark")
     var themeEditorActive by remember { mutableStateOf(false) }
     val savedBounds = remember {
         val graphics = GraphicsEnvironment.getLocalGraphicsEnvironment()
-        val screens = graphics.screenDevices.filter {
-            SteamBuild.testOption("SECOND_MONITOR") != "1" || it != graphics.defaultScreenDevice
-        }
+        val screens = graphics.screenDevices
         validatedWindowBounds(controller.desktop.value, screens.map { workArea(it.defaultConfiguration) })
     }
     val currentPalette by rememberUpdatedState(palette)
-    val initialCompactSize = remember { if (SteamBuild.testOption("SECOND_MONITOR") == "1" &&
-        SteamBuild.testOption("NARROW") == "1") DpSize(500.dp, 500.dp)
-        else savedBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: fitWindow(null, 550, 532).first }
-    val windowState = rememberWindowState(width = initialCompactSize.width,
-        height = initialCompactSize.height,
-        position = savedBounds?.let { WindowPosition(it.x.dp,it.y.dp) } ?: initialWindowPosition())
-    val screenForBounds by rememberUpdatedState(screen)
-    var compactSize by remember { mutableStateOf(initialCompactSize) }
-    var compactPosition by remember { mutableStateOf(windowState.position) }
-    var autoExpanded by remember { mutableStateOf(false) }
-    var editorExpanded by remember { mutableStateOf(false) }
-    var beforeEditor by remember { mutableStateOf(initialCompactSize) }
-    var beforeEditorPosition by remember { mutableStateOf(windowState.position) }
+    val initialSize = remember {
+        val work = workArea(GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration)
+        savedBounds?.let { DpSize(it.width.dp, it.height.dp) }
+            ?: DpSize(work.width.coerceIn(500, 550).dp, work.height.coerceIn(360, 532).dp)
+    }
+    val windowState = rememberWindowState(width = initialSize.width,
+        height = initialSize.height,
+        position = savedBounds?.let { WindowPosition(it.x.dp,it.y.dp) } ?: WindowPosition.PlatformDefault)
+    // Freeze the anchor at the scale in use when the panel opened.
+    // The window Escape dispatcher must keep the same state across trips to Settings.
+    var scalePanelAt by remember { mutableStateOf<Int?>(null) }
     fun handleMainEscape(): Boolean {
+        if (scalePanelAt != null) {
+            scalePanelAt = null
+            return true
+        }
         when (escapeAction(screen, capturingShortcut,
             pendingCurrency != null || pendingShortcutWarning != null, editorEscape != null)) {
             EscapeAction.NONE -> return false
@@ -505,34 +510,6 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
         icon = painterResource("icon.png")
     ) {
         nativeWindow = window
-        LaunchedEffect(screen, themeEditorActive, desktop.expandSettings, window) {
-            delay(100)
-            if (themeEditorActive && !editorExpanded) {
-                beforeEditor = windowState.size
-                beforeEditorPosition = windowState.position
-                val fitted = fitWindow(window, 900, 610)
-                windowState.size = fitted.first; windowState.position = fitted.second
-                window.setSize(fitted.first.width.value.toInt(), fitted.first.height.value.toInt())
-                editorExpanded = true
-            } else if (!themeEditorActive && editorExpanded) {
-                windowState.size = beforeEditor
-                windowState.position = beforeEditorPosition
-                window.setSize(beforeEditor.width.value.toInt(), beforeEditor.height.value.toInt())
-                editorExpanded = false
-            } else if (screen != Screen.HOME && desktop.expandSettings && !autoExpanded) {
-                compactSize = windowState.size
-                compactPosition = windowState.position
-                val fitted = fitWindow(window, 900, 560)
-                windowState.size = fitted.first; windowState.position = fitted.second
-                window.setSize(fitted.first.width.value.toInt(), fitted.first.height.value.toInt())
-                autoExpanded = true
-            } else if ((screen == Screen.HOME || !desktop.expandSettings) && autoExpanded) {
-                windowState.size = compactSize
-                windowState.position = compactPosition
-                window.setSize(compactSize.width.value.toInt(), compactSize.height.value.toInt())
-                autoExpanded = false
-            }
-        }
         window.minimumSize = Dimension(500, 360)
         SideEffect { window.isAlwaysOnTop = false }
         DisposableEffect(window, russian) {
@@ -549,7 +526,7 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                 override fun componentMoved(event: ComponentEvent) = save()
                 override fun componentResized(event: ComponentEvent) = save()
                 private fun save() {
-                    if (screenForBounds != Screen.HOME || autoExpanded || editorExpanded || window.extendedState != Frame.NORMAL) return
+                    if (window.extendedState != Frame.NORMAL) return
                     val b = window.bounds
                     controller.editDesktop { it.copy(x = b.x, y = b.y, width = b.width, height = b.height) }
                 }
@@ -595,21 +572,30 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
         }
         DesktopTheme(palette) {
             Box(Modifier.fillMaxSize().background(palette[ColorRole.MAIN]), contentAlignment = Alignment.TopCenter) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val settingsNarrow = maxWidth < 680.dp
+                var zoomButtonBounds by remember { mutableStateOf(Rect.Zero) }
+                var zoomPanelBounds by remember { mutableStateOf(Rect.Zero) }
+                Box(Modifier.fillMaxSize().pointerInput(scalePanelAt) {
+                    if (scalePanelAt != null) awaitEachGesture {
+                        val press = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (press.position !in zoomButtonBounds && press.position !in zoomPanelBounds)
+                            scalePanelAt = null
+                    }
+                }) {
+                    val compact = desktop.compactSidebar
                     val body: @Composable ColumnScope.() -> Unit = {
                         when (screen) {
                         Screen.HOME -> Home(controller, settings, input, rates, desktop, russian, locale, palette,
-                            openSettings = { screen = Screen.SETTINGS })
-                        Screen.SETTINGS -> SettingsScreen(controller, settings, rates, russian, locale, palette,
-                            ratesOnly = false)
+                            zoomModifier = Modifier.onGloballyPositioned { zoomButtonBounds = it.boundsInRoot() },
+                            toggleScale = { scalePanelAt = if (scalePanelAt == null) desktop.homeScale else null },
+                            openSettings = { scalePanelAt = null; screen = Screen.SETTINGS })
+                        Screen.SETTINGS -> GeneralSettings(controller, settings, russian, palette,
+                            editorActive = { themeEditorActive = it }, onEditorEscape = { editorEscape = it }) {
+                            AboutSettings(controller, settings, russian, palette, updateService,
+                                updateRelease, updateStatus, checkingUpdate, ::checkUpdates)
+                        }
                         Screen.CURRENCIES -> CurrenciesScreen(controller, settings, rates, russian, palette,
                             back = { screen = Screen.SETTINGS })
-                        Screen.RATES -> SettingsScreen(controller, settings, rates, russian, locale, palette,
-                            ratesOnly = true)
-                        Screen.APPEARANCE -> AppearanceScreen(controller, settings, russian, palette,
-                            back = { screen = Screen.SETTINGS }, editorActive = { themeEditorActive = it },
-                            onEditorEscape = { editorEscape = it })
+                        Screen.RATES -> RatesScreen(controller, settings, rates, russian, locale, palette)
                         Screen.TEXT_CONVERSION -> TextConversionScreen(controller, settings, desktop, russian,
                             palette, shortcutError, externalError, conversionHistory, capturingShortcut,
                             capture = ::captureShortcut, enableShortcut = ::enableShortcut,
@@ -625,17 +611,40 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                                 steamExperiment.setEnabled(false)
                                 prepareSteamStop(false)
                             }, checkingSteamExit || steamPaused, residualSteam)
-                        Screen.ABOUT -> AboutScreen(controller, settings, russian, palette, updateService,
-                            updateRelease, updateStatus, checkingUpdate, ::checkUpdates)
                         }
                     }
-                    if (screen == Screen.HOME) Column(Modifier.fillMaxSize()
-                        .padding(horizontal = 14.dp), content = body)
-                    else Row(Modifier.fillMaxSize()) {
-                        Box(Modifier.width(if (themeEditorActive) 0.dp else if (settingsNarrow) 58.dp else 230.dp)
+                    if (screen == Screen.HOME) {
+                        val density = LocalDensity.current
+                        val homeDensity = Density(density.density * (desktop.homeScale / 100f), density.fontScale)
+                        val focus = LocalFocusManager.current
+                        CompositionLocalProvider(LocalDensity provides homeDensity) {
+                            Column(Modifier.fillMaxSize().pointerInput(focus) {
+                                // Observe unclaimed clicks after the field, list and controls have handled them.
+                                awaitEachGesture {
+                                    awaitFirstDown(pass = PointerEventPass.Final)
+                                    focus.clearFocus()
+                                }
+                            }.padding(horizontal = 14.dp), content = body)
+                        }
+                        scalePanelAt?.let { openingScale ->
+                            // Outside the scaled column. Reserve the toolbar height at maximum zoom.
+                            Surface(Modifier.align(Alignment.TopEnd)
+                                .padding(top = 72.dp, end = 46.dp * (openingScale / 100f)).width(266.dp)
+                                .onGloballyPositioned { zoomPanelBounds = it.boundsInRoot() },
+                                color = palette[ColorRole.ROW], shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, palette[ColorRole.DIVIDER]), shadowElevation = 5.dp) {
+                                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                    HomeScaleControls(controller, desktop.homeScale, russian, popup = true)
+                                }
+                            }
+                        }
+                    } else Row(Modifier.fillMaxSize()) {
+                        Box(Modifier.width(if (themeEditorActive) 0.dp else if (compact) 58.dp else 211.dp)
                             .fillMaxHeight()) {
                             if (!themeEditorActive) SettingsNavigation(screen, russian, palette,
-                                Modifier.fillMaxSize(), compact = settingsNarrow) { screen = it }
+                                Modifier.fillMaxSize(), compact, toggle = {
+                                    controller.editDesktop { it.copy(compactSidebar = !it.compactSidebar) }
+                                }) { screen = it }
                         }
                         Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp), content = body)
                     }
@@ -656,13 +665,13 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                     runCatching { steamExperiment.configure(steamExperiment.preferences.copy(remindOnExit = false)) }
                         .onSuccess { finishExit() }.isSuccess
                 })
-            if (checkingSteamExit && steamPaused) AlertDialog(onDismissRequest = {},
+            if (checkingSteamExit && steamPaused) DesktopDialog(onDismissRequest = {},
                 title = { Text(tr(russian, "Завершение Steam", "Closing Steam")) },
                 text = { Text(tr(russian, "Ожидаем штатного завершения и проверяем отладочный порт.",
                     "Waiting for Steam to exit and checking the debugging port.")) }, confirmButton = {})
 
             pendingCurrency?.let { choice ->
-                AlertDialog(onDismissRequest = { pendingCurrency = null },
+                DesktopDialog(onDismissRequest = { pendingCurrency = null },
                     containerColor = palette[ColorRole.DIALOG],
                     title = { Text(tr(russian, "Выберите валюту", "Choose currency")) },
                     text = { CurrencyChoiceContent(choice, controller, russian, locale, palette,
@@ -672,15 +681,15 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                         }) }, confirmButton = {})
             }
             pendingShortcutWarning?.let { label ->
-                AlertDialog(onDismissRequest = ::cancelShortcutCapture,
+                DesktopDialog(onDismissRequest = ::cancelShortcutCapture,
                     containerColor = palette[ColorRole.DIALOG],
                     title = { Text(tr(russian, "Одиночная клавиша", "Single key")) },
                     text = { Text(tr(russian,
                         "Клавиша $label может быть перехвачена Konlyut и недоступна для обычного ввода в других приложениях.",
                         "$label may be intercepted by Konlyut and unavailable for normal typing in other apps.")) },
-                    confirmButton = { TextButton({ assignShortcut(label) }) {
+                    confirmButton = { DesktopButton({ assignShortcut(label) }) {
                         Text(tr(russian, "Использовать", "Use key")) } },
-                    dismissButton = { TextButton(::cancelShortcutCapture) {
+                    dismissButton = { DesktopButton(::cancelShortcutCapture) {
                         Text(tr(russian, "Отмена", "Cancel")) } })
             }
         }
@@ -718,14 +727,11 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
                     Text("${EditableAmount.format(result.amount.toPlainString(), locale)} ${result.code}",
                         Modifier.fillMaxWidth().padding(bottom = 5.dp),
                         color = palette[ColorRole.DIALOG_TEXT], fontWeight = FontWeight.Bold)
-                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    DesktopList(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         items(result.values) { (code, value) ->
-                        Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
-                            controller.catalogByCode[code]?.let { FlagIcon(it, 22.dp) }
-                            Text(code, Modifier.weight(1f).padding(start = 4.dp),
-                                color = palette[ColorRole.DIALOG_TEXT])
-                            TextButton({ writeClipboard(value) }) { Text(value) }
-                        }
+                            PopupAmountRow(controller.catalogByCode[code], code, value, palette) {
+                                writeClipboard(value)
+                            }
                         }
                     }
                 }
@@ -733,6 +739,18 @@ internal fun launchDesktop(createSteam: (DesktopController) -> SteamExperiment) 
         }
     }
     } } finally { instance.close() }
+}
+
+@Composable private fun PopupAmountRow(info: CurrencyInfo?, code: String, value: String,
+    p: DesktopPalette, copy: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (info != null) FlagIcon(info, 22.dp)
+        Text(code, Modifier.padding(start = 4.dp, end = 8.dp), color = p[ColorRole.DIALOG_TEXT])
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Text(value, Modifier.clickable(onClick = copy).padding(vertical = 6.dp),
+                color = p[ColorRole.BUTTON], textAlign = TextAlign.End, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 internal fun shortcutLabel(event: AwtKeyEvent, winDown: Boolean = false): String? {
@@ -756,14 +774,6 @@ internal fun shortcutLabel(event: AwtKeyEvent, winDown: Boolean = false): String
 }
 
 private fun popupPosition(): WindowPosition = runCatching {
-    if (SteamBuild.testOption("SECOND_MONITOR") == "1") {
-        val graphics = GraphicsEnvironment.getLocalGraphicsEnvironment()
-        val secondary = graphics.screenDevices.firstOrNull {
-            it.getIDstring() != graphics.defaultScreenDevice.getIDstring()
-        } ?: return WindowPosition.PlatformDefault
-        val b = secondary.defaultConfiguration.bounds
-        return WindowPosition((b.x + 780).dp, (b.y + 70).dp)
-    }
     val point = MouseInfo.getPointerInfo().location
     val bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices
         .map { it.defaultConfiguration.bounds }.firstOrNull { it.contains(point) }
@@ -771,28 +781,6 @@ private fun popupPosition(): WindowPosition = runCatching {
     WindowPosition(point.x.coerceIn(bounds.x, bounds.x + bounds.width - 320).dp,
         point.y.coerceIn(bounds.y, bounds.y + bounds.height - 400).dp)
 }.getOrDefault(WindowPosition.PlatformDefault)
-
-private fun fitWindow(window: java.awt.Window?, width: Int, height: Int): Pair<DpSize, WindowPosition> {
-    val graphics = GraphicsEnvironment.getLocalGraphicsEnvironment()
-    val testSecondary = if (SteamBuild.testOption("SECOND_MONITOR") == "1")
-        graphics.screenDevices.firstOrNull { it.getIDstring() != graphics.defaultScreenDevice.getIDstring() }
-            ?.defaultConfiguration else null
-    val config = testSecondary ?: graphics.screenDevices.firstOrNull { device ->
-        val b = device.defaultConfiguration.bounds
-        window != null && b.contains(window.x + window.width / 2, window.y + window.height / 2)
-    }?.defaultConfiguration ?: graphics.defaultScreenDevice.defaultConfiguration
-    val bounds = config.bounds
-    val insets = Toolkit.getDefaultToolkit().getScreenInsets(config)
-    val left = bounds.x + insets.left
-    val top = bounds.y + insets.top
-    val availableWidth = (bounds.width - insets.left - insets.right).coerceAtLeast(500)
-    val availableHeight = (bounds.height - insets.top - insets.bottom).coerceAtLeast(360)
-    val fittedWidth = width.coerceAtMost(availableWidth)
-    val fittedHeight = height.coerceAtMost(availableHeight)
-    val x = (window?.x ?: left).coerceIn(left, left + availableWidth - fittedWidth)
-    val y = (window?.y ?: top).coerceIn(top, top + availableHeight - fittedHeight)
-    return DpSize(fittedWidth.dp, fittedHeight.dp) to WindowPosition(x.dp, y.dp)
-}
 
 @Composable private fun CurrencyChoiceContent(choice: CurrencyChoice, controller: DesktopController,
     russian: Boolean, locale: Locale, p: DesktopPalette, cancel: () -> Unit,
@@ -841,9 +829,9 @@ private fun fitWindow(window: java.awt.Window?, width: Int, height: Int): Pair<D
             "Правило конфликтует с сохранённым выбором. Измените его в настройках.",
             "This rule conflicts with a saved choice. Edit it in settings."),
             color = p[ColorRole.WARNING_TEXT], style = MaterialTheme.typography.bodySmall)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(cancel) { Text(tr(russian, "Отмена", "Cancel")) }
-            TextButton({ selected?.let { confirm(it, rememberChoice && canRemember, allVariants) } }, enabled = selected != null) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+            DesktopButton(cancel) { Text(tr(russian, "Отмена", "Cancel")) }
+            DesktopButton({ selected?.let { confirm(it, rememberChoice && canRemember, allVariants) } }, enabled = selected != null) {
                 Text(tr(russian, "Конвертировать", "Convert")) }
         }
     }
@@ -859,34 +847,45 @@ private fun fitWindow(window: java.awt.Window?, width: Int, height: Int): Pair<D
     var form by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf(false) }
     var allVariants by remember { mutableStateOf(false) }
-    Header(tr(russian, "Запомненные валюты", "Remembered currencies"), {}, p)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+    Header(tr(russian, "Ассоциации валют", "Currency Associations"), {}, p)
+    DesktopScroll(Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (settings.currencyPreferences.isEmpty() && settings.currencyPreferenceGroups.isEmpty()) Text(tr(russian, "Сохранённых обозначений нет.",
-            "No saved designations."), color = p[ColorRole.MUTED])
+        if (settings.currencyPreferences.isEmpty() && settings.currencyPreferenceGroups.isEmpty()) Text(tr(russian, "Сохранённых ассоциаций валют нет.",
+            "No saved currency associations."), color = p[ColorRole.MUTED])
         val entries = (settings.currencyPreferences.map { Triple(it.key, it.value, false) } +
             settings.currencyPreferenceGroups.map { Triple(it.key, it.value, true) }).sortedBy { it.first }
         entries.forEach { (token, savedCode, grouped) ->
             val info = controller.catalogByCode[savedCode]
-            Surface(shape = RoundedCornerShape(9.dp), color = p[ColorRole.ROW]) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.width(98.dp)) {
-                        Text(token, maxLines = 1, overflow = TextOverflow.Ellipsis, color = p[ColorRole.TEXT])
-                        if (grouped) Text(tr(russian, "Все варианты", "All forms"),
-                            style = MaterialTheme.typography.labelSmall, color = p[ColorRole.MUTED])
+            Surface(shape = RoundedCornerShape(6.dp), color = p[ColorRole.ROW]) {
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
+                    val details: @Composable RowScope.() -> Unit = {
+                        Column(Modifier.widthIn(max = 86.dp)) {
+                            Text(token, maxLines = 1, overflow = TextOverflow.Ellipsis, color = p[ColorRole.TEXT])
+                            if (grouped) Text(tr(russian, "Все варианты", "All forms"),
+                                style = MaterialTheme.typography.labelSmall, color = p[ColorRole.MUTED])
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        if (info != null) FlagIcon(info, 22.dp)
+                        Text("$savedCode · ${info?.name(russian) ?: savedCode}",
+                            Modifier.weight(1f).padding(start = 8.dp), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, color = p[ColorRole.TEXT])
                     }
-                    Spacer(Modifier.width(10.dp))
-                    if (info != null) FlagIcon(info, 22.dp)
-                    Text("$savedCode · ${info?.name(russian) ?: savedCode}",
-                        Modifier.weight(1f).padding(start = 8.dp), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, color = p[ColorRole.TEXT])
-                    TextButton({ editing = token; editingGroup = grouped; allVariants = grouped;
-                        designation = token; code = savedCode; form = true; error = null }) {
-                        Text(tr(russian, "Изменить", "Edit")) }
-                    TextButton({ controller.edit { if (grouped) it.copy(currencyPreferenceGroups =
-                        it.currencyPreferenceGroups - token) else it.copy(currencyPreferences =
-                        it.currencyPreferences - token) } }) { Text(tr(russian, "Удалить", "Delete")) }
+                    val actions: @Composable RowScope.() -> Unit = {
+                        DesktopButton({ editing = token; editingGroup = grouped; allVariants = grouped;
+                            designation = token; code = savedCode; form = true; error = null }) {
+                            Text(tr(russian, "Изменить", "Edit")) }
+                        Spacer(Modifier.width(5.dp))
+                        DesktopButton({ controller.edit { if (grouped) it.copy(currencyPreferenceGroups =
+                            it.currencyPreferenceGroups - token) else it.copy(currencyPreferences =
+                            it.currencyPreferences - token) } }) { Text(tr(russian, "Удалить", "Delete")) }
+                    }
+                    if (maxWidth < 390.dp) Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = details)
+                        Row(Modifier.align(Alignment.End), content = actions)
+                    } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        details()
+                        actions()
+                    }
                 }
             }
         }
@@ -926,8 +925,8 @@ private fun fitWindow(window: java.awt.Window?, width: Int, height: Int): Pair<D
             }
             error?.let { Info(it, p, warning = true) }
             Row {
-                TextButton({ form = false }) { Text(tr(russian, "Отмена", "Cancel")) }
-                TextButton({
+                DesktopButton({ form = false }) { Text(tr(russian, "Отмена", "Cancel")) }
+                DesktopButton({
                     val key = CurrencyPreferences.token(designation)
                     when {
                         key != editing && (key in settings.currencyPreferences || key in settings.currencyPreferenceGroups) -> error = tr(russian,
@@ -954,19 +953,17 @@ private fun fitWindow(window: java.awt.Window?, width: Int, height: Int): Pair<D
     }
 }
 
-@Composable private fun ColumnScope.AboutScreen(controller: DesktopController, settings: UserSettings,
+@Composable private fun AboutSettings(controller: DesktopController, settings: UserSettings,
     russian: Boolean, p: DesktopPalette, updates: DesktopUpdates, release: ProductRelease?,
     status: String, checking: Boolean, check: () -> Unit) {
     val scope = rememberCoroutineScope()
     var downloading by remember { mutableStateOf(false) }
     var downloadStatus by remember { mutableStateOf<String?>(null) }
-    Header(tr(russian, "О приложении", "About"), {}, p)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Konlyut $productVersion", color = p[ColorRole.TEXT])
         Text(tr(russian, "Обновления приложения", "App updates"),
             style = MaterialTheme.typography.titleMedium, color = p[ColorRole.TEXT])
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(settings.updateMode == "auto", { controller.edit { it.copy(updateMode = "auto") } },
                 label = { Text(tr(russian, "Автоматически", "Automatic")) })
             FilterChip(settings.updateMode == "manual", { controller.edit { it.copy(updateMode = "manual") } },
@@ -1036,8 +1033,8 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
     var capturingPrices by remember { mutableStateOf(false) }
     var priceTraceCopied by remember { mutableStateOf<Boolean?>(null) }
     var launching by remember { mutableStateOf(false) }
-    var restartError by remember { mutableStateOf<String?>(null) }
     var hex by remember(prefs.priceColor) { mutableStateOf(prefs.priceColor) }
+    var restartError by remember { mutableStateOf<String?>(null) }
     fun t(ru:String,en:String)=tr(russian,ru,en)
     fun start(restart: Boolean) {
         launching = true
@@ -1061,7 +1058,7 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
     val integrationSection: @Composable () -> Unit = {
         SteamSection(t("Интеграция","Integration"), p) {
             SteamSetting(t("Автоматическая конвертация цен","Automatic price conversion"), p, compact=true) {
-                Switch(prefs.active, { enabled ->
+                DesktopSwitch(prefs.active, { enabled ->
                     restartError = null
                     if (!enabled) disableIntegration()
                     else if (prefs.acceptedWarning) experiment.setEnabled(true)
@@ -1069,15 +1066,15 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                 }, enabled = !launching && !resolvingSteam)
             }
             if (confirmRestart) {
-                AlertDialog(onDismissRequest = { confirmRestart = false },
+                DesktopDialog(onDismissRequest = { confirmRestart = false },
                     title = { Text(t("Перезапустить Steam?", "Restart Steam?")) },
                     text = { Text(t(
                         "Konlyut штатно завершит Steam и запустит его в режиме отладки. Подтвердите, что игры закрыты, а загрузки и обновления завершились.",
                         "Konlyut will ask Steam to exit and relaunch in debug mode. Confirm that games are closed and downloads and updates have finished.")) },
-                    confirmButton = { TextButton({ confirmRestart = false; start(true) }) {
+                    confirmButton = { DesktopButton({ confirmRestart = false; start(true) }, guarded = true) {
                         Text(t("Перезапустить Steam", "Restart Steam"))
                     } },
-                    dismissButton = { TextButton({ confirmRestart = false }) { Text(t("Отмена", "Cancel")) } })
+                    dismissButton = { DesktopButton({ confirmRestart = false }) { Text(t("Отмена", "Cancel")) } })
             }
             val connectionState = when {
                 launching -> "starting"
@@ -1090,9 +1087,9 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                 else t("Показ пересчитанных цен включён", "Converted prices are shown"),
                 color=p[ColorRole.MUTED], style=MaterialTheme.typography.bodySmall)
             if(prefs.active && outcome.state=="debug_port_missing")
-                TextButton({confirmRestart = true},enabled=!launching && !resolvingSteam){Text(t("Перезапустить Steam", "Restart Steam"))}
+                DesktopButton({confirmRestart = true},enabled=!launching && !resolvingSteam){Text(t("Перезапустить Steam", "Restart Steam"))}
             if(prefs.active && outcome.state in setOf("steam_not_running","installation_unconfirmed"))
-                TextButton({start(false)},enabled=!launching && !resolvingSteam){Text(t("Запустить Steam с конвертацией","Launch Steam with conversion"))}
+                DesktopButton({start(false)},enabled=!launching && !resolvingSteam){Text(t("Запустить Steam с конвертацией","Launch Steam with conversion"))}
             if(!prefs.active) Text(t("Если Steam был запущен с отладкой, порт останется открыт до выхода из Steam.",
                 "If Steam was started with debugging, its port stays open until Steam exits."),color=p[ColorRole.MUTED])
             for(field in listOf("target","source")) {
@@ -1100,7 +1097,7 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                     else t("Валюта при неоднозначной цене", "Currency for ambiguous prices")
                 val code=if(field=="target") prefs.target else prefs.source
                 SteamSetting(label, p, compact=true) {
-                    TextButton({choose=if(choose==field) "" else field;query=""}) {
+                    DesktopButton({choose=if(choose==field) "" else field;query=""}) {
                         code?.let { controller.catalogByCode[it] }?.let { FlagIcon(it,22.dp); Spacer(Modifier.width(6.dp)) }
                         Text(code ?: t("Авто","Auto"))
                     }
@@ -1111,10 +1108,10 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                     color = p[ColorRole.MUTED], style = MaterialTheme.typography.bodySmall)
                 if(choose==field) {
                     OutlinedTextField(query,{query=it.take(60)},label={Text(t("Поиск валюты","Find currency"))},singleLine=true)
-                    if(field=="source") TextButton({experiment.configure(prefs.copy(source=null));choose=""}){Text(t("Авто","Auto"))}
+                    if(field=="source") DesktopButton({experiment.configure(prefs.copy(source=null));choose=""}){Text(t("Авто","Auto"))}
                     Column(Modifier.heightIn(max=180.dp).verticalScroll(rememberScrollState())) {
                         controller.catalog.filter { it.code.contains(query,true)||it.name(russian).contains(query,true) }.forEach { info ->
-                            TextButton({experiment.configure(if(field=="target") prefs.copy(target=info.code) else prefs.copy(source=info.code));choose=""}){
+                            DesktopButton({experiment.configure(if(field=="target") prefs.copy(target=info.code) else prefs.copy(source=info.code));choose=""}){
                                 FlagIcon(info,22.dp);Spacer(Modifier.width(6.dp));Text(info.code+" · "+info.name(russian))
                             }
                         }
@@ -1126,7 +1123,7 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
     val shortcutSection: @Composable () -> Unit = {
         SteamSection(t("Горячая клавиша","Shortcut"), p) {
             SteamSetting(t("Использовать горячую клавишу","Use global shortcut"), p, compact=true) {
-                Switch(prefs.shortcutEnabled, enableShortcut, enabled = !capturingShortcut)
+                DesktopSwitch(prefs.shortcutEnabled, enableShortcut, enabled = !capturingShortcut)
             }
             Text(t("Показывает и скрывает пересчёт цен в Steam.", "Shows and hides converted prices in Steam."),
                 color=p[ColorRole.MUTED], style=MaterialTheme.typography.bodySmall)
@@ -1138,10 +1135,10 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                         .padding(horizontal=10.dp, vertical=5.dp), color=p[ColorRole.SELECTED_TEXT],
                         style=MaterialTheme.typography.labelLarge)
                 }
-                TextButton({captureShortcut(!capturingShortcut)}) {
+                DesktopButton({captureShortcut(!capturingShortcut)}) {
                     Text(if (capturingShortcut) t("Отмена","Cancel") else t("Изменить","Change"))
                 }
-                TextButton(resetShortcut, enabled=!capturingShortcut) { Text(t("Сбросить","Reset")) }
+                DesktopButton(resetShortcut, enabled=!capturingShortcut) { Text(t("Сбросить","Reset")) }
             }
             if (shortcutMigrationBlocked) Info(t(
                 "Ctrl+Alt+X недоступно. Сохранено прежнее сочетание Steam.",
@@ -1157,7 +1154,7 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
         }
     }
     Header("Steam", {}, p)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    DesktopScroll(Modifier.fillMaxSize(), verticalArrangement=Arrangement.spacedBy(8.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth >= 740.dp) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1.25f)) { integrationSection() }
@@ -1170,8 +1167,10 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
         SteamSection(t("Оформление ценников","Price appearance"), p) {
             SteamSetting(t("Расположение цены","Price placement"), p) {
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    listOf(true to t("Рядом с ценой","Beside price"), false to t("Под ценой","Below price")).forEach { (beside,label) ->
-                        FilterChip(prefs.beside==beside, { experiment.configure(prefs.copy(beside=beside)) }, label={Text(label)})
+                    listOf(PricePlacement.AUTO to t("Стандартное","Standard"),
+                        PricePlacement.BESIDE to t("Рядом с ценой","Beside price"),
+                        PricePlacement.BELOW to t("Под ценой","Below price")).forEach { (mode,label) ->
+                        FilterChip(prefs.placement==mode, { experiment.configure(prefs.copy(placement=mode)) }, label={Text(label)})
                     }
                 }
             }
@@ -1189,35 +1188,42 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                 }
             }
             SteamSetting(t("Цвет пересчёта","Converted price color"), p) {
-                FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp), itemVerticalAlignment=Alignment.CenterVertically) {
-                    OutlinedTextField(hex, { value ->
-                        hex=value.take(7)
-                        validSteamColor(hex)?.let { experiment.configure(prefs.copy(priceColor=it)) }
-                    }, modifier=Modifier.width(118.dp), label={Text("HEX")}, singleLine=true,
-                        isError=validSteamColor(hex)==null)
-                    TextButton({
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    SteamColorField(hex, russian, p) { value ->
+                        hex = value.take(7)
+                        validSteamColor(hex)?.let { experiment.configure(prefs.copy(priceColor = it)) }
+                    }
+                    DesktopButton({
                         val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
                         val color = javax.swing.JColorChooser.showDialog(owner,t("Цвет пересчёта","Converted price color"),
                             java.awt.Color.decode(prefs.priceColor))
-                        if (color!=null) experiment.configure(prefs.copy(priceColor="#%06X".format(color.rgb and 0xFFFFFF)))
+                        if (color != null) {
+                            hex = "#%06X".format(color.rgb and 0xFFFFFF)
+                            experiment.configure(prefs.copy(priceColor = hex))
+                        }
                     }) {
                         Box(Modifier.size(16.dp).border(1.dp,p[ColorRole.BORDER],RoundedCornerShape(3.dp))
                             .background(Color(0xFF000000 or prefs.priceColor.drop(1).toLong(16)),RoundedCornerShape(3.dp)))
                         Spacer(Modifier.width(6.dp))
                         Text(t("Выбрать","Pick color"))
                     }
-                    TextButton({hex="#FFFFFF";experiment.configure(prefs.copy(priceColor="#FFFFFF"))}) { Text(t("Сбросить","Reset")) }
+                    DesktopButton({hex="#FFFFFF";experiment.configure(prefs.copy(priceColor="#FFFFFF"))}) { Text(t("Сбросить","Reset")) }
                 }
             }
+            SteamSetting(t("Конвертация всей страницы","Full page conversion"), p, compact=true) {
+                DesktopSwitch(prefs.fullPage,{experiment.configure(prefs.copy(fullPage=it))})
+            }
+            Text(t("Конвертировать все загруженные цены, включая находящиеся за пределами видимой области страницы",
+                "Convert all loaded prices, including those outside the visible area of the page"),
+                color=p[ColorRole.MUTED], style=MaterialTheme.typography.bodySmall)
             SteamSetting(t("Конвертировать цены до скидки","Convert original prices before discounts"), p, compact=true) {
-                Switch(prefs.previous,{experiment.configure(prefs.copy(previous=it))})
+                DesktopSwitch(prefs.previous,{experiment.configure(prefs.copy(previous=it))})
             }
         }
-        SteamPricePreview(prefs, steamCurrencyLabel(prefs.target, controller.catalogByCode[prefs.target]?.country,
-            prefs.currencyCode), russian, p)
         SteamSection(t("Безопасность", "Security"), p) {
             SteamSetting(t("Закрывать Steam при выходе из Konlyut", "Close Steam when Konlyut exits"), p, compact = true) {
-                Switch(prefs.closeSteamOnExit, { experiment.configure(prefs.copy(closeSteamOnExit = it)) },
+                DesktopSwitch(prefs.closeSteamOnExit, { experiment.configure(prefs.copy(closeSteamOnExit = it)) },
                     enabled = !resolvingSteam)
             }
             Text(t("Автоматически завершает отладочный сеанс Steam при полном выходе из приложения.",
@@ -1225,22 +1231,22 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                 color = p[ColorRole.MUTED], style = MaterialTheme.typography.bodySmall)
             SteamSetting(t("Напоминать об отладочном сеансе при выходе",
                 "Remind about active debugging when exiting"), p, compact = true) {
-                Switch(prefs.remindOnExit, { experiment.configure(prefs.copy(remindOnExit = it)) },
+                DesktopSwitch(prefs.remindOnExit, { experiment.configure(prefs.copy(remindOnExit = it)) },
                     enabled = !resolvingSteam)
             }
             if (residualSteam && outcome.state !in setOf("steam_not_running", "not_installed", "debug_port_missing")) {
                 Text(steamStillDebugging(russian), color = p[ColorRole.MUTED],
                     style = MaterialTheme.typography.bodySmall)
             }
-            TextButton({ showRisks = true }) { Text(t("О рисках режима отладки", "About debug mode risks")) }
+            DesktopButton({ showRisks = true }) { Text(t("О рисках режима отладки", "About debug mode risks")) }
         }
         if (showRisks) SteamRiskDialog(russian, prefs.closeSteamOnExit, { showRisks = false })
-        TextButton({details=!details}) {
+        DesktopButton({details=!details}) {
             Text(t("Диагностика","Diagnostics") + if (details) "  ▴" else "  ▾")
         }
         if(details){
-            Text(report());TextButton({writeClipboard(report())}){Text(t("Копировать","Copy"))}
-            TextButton({
+            Text(report());DesktopButton({writeClipboard(report())}){Text(t("Копировать","Copy"))}
+            DesktopButton({
                 capturingPrices = true
                 priceTraceCopied = null
                 scope.launch {
@@ -1259,7 +1265,7 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
                 false -> Text(t("Не удалось скопировать диагностику ценников", "Could not copy price diagnostics"))
                 null -> Unit
             }
-            TextButton({
+            DesktopButton({
                 val picker=JFileChooser().apply {selectedFile=java.io.File("konlyut-steam.md")}
                 if(picker.showSaveDialog(KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow)==JFileChooser.APPROVE_OPTION) runCatching { Files.writeString(picker.selectedFile.toPath(),report().prependIndent("    ")) }
             }){Text(t("Сохранить отчёт","Save report"))}
@@ -1267,8 +1273,32 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
     }
 }
 
+@Composable private fun SteamColorField(value: String, russian: Boolean, p: DesktopPalette,
+    onValueChange: (String) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val invalid = validSteamColor(value) == null
+    val shape = RoundedCornerShape(5.dp)
+    val border = when {
+        invalid -> MaterialTheme.colorScheme.error
+        focused -> p[ColorRole.CURSOR]
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = .55f)
+    }
+    BasicTextField(value, onValueChange,
+        modifier = Modifier.size(90.dp, 32.dp).onFocusChanged { focused = it.isFocused }
+            .semantics {
+                contentDescription = tr(russian, "Цвет пересчёта HEX", "Converted price HEX color")
+                if (invalid) error(tr(russian, "Введите цвет в формате #RRGGBB", "Enter a color as #RRGGBB"))
+            }
+            .background(p[ColorRole.INPUT], shape).border(if (focused) 2.dp else 1.dp, border, shape),
+        singleLine = true, cursorBrush = SolidColor(p[ColorRole.CURSOR]),
+        textStyle = MaterialTheme.typography.bodySmall.copy(color = p[ColorRole.INPUT_TEXT]),
+        decorationBox = { field ->
+            Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) { field() }
+        })
+}
+
 @Composable private fun SteamSection(title: String, p: DesktopPalette, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().background(p[ColorRole.ROW], RoundedCornerShape(10.dp)).padding(12.dp),
+    Column(Modifier.fillMaxWidth().background(p[ColorRole.ROW], RoundedCornerShape(6.dp)).padding(12.dp),
         verticalArrangement=Arrangement.spacedBy(3.dp)) {
         Text(title, color=p[ColorRole.TEXT], style=MaterialTheme.typography.titleSmall)
         HorizontalDivider(Modifier.padding(vertical=3.dp), color=p[ColorRole.DIVIDER])
@@ -1291,66 +1321,6 @@ private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else 
     }
 }
 
-internal fun steamPreviewRate(target: String): Pair<String, BigDecimal> = when (target) {
-    "KZT" -> "RUB" to BigDecimal("5.5")
-    "RUB" -> "KZT" to BigDecimal("0.18")
-    "USD" -> "EUR" to BigDecimal("1.1")
-    else -> "USD" to BigDecimal("1.25")
-}
-
-@Composable private fun SteamPricePreview(prefs: SteamPreferences, currency: String, russian: Boolean, p: DesktopPalette) {
-    val ink = Color(0xFF000000 or prefs.priceColor.drop(1).toLong(16))
-    val font = when (prefs.size) { "large" -> 15.sp; "medium" -> 13.sp; else -> 11.sp }
-    val sample = DesktopPalette(p.preset, true)
-    val (source, rate) = steamPreviewRate(prefs.target)
-    val locale = if (russian) Locale.forLanguageTag("ru-RU") else Locale.US
-    val unit = steamCurrencyLabel(source, null, false)
-    SteamSection(tr(russian, "Предпросмотр", "Preview"), p) {
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            val amounts = if (source == "KZT") listOf(23499, 17499, 4125) else listOf(499, 349, 99)
-            val titles = if (russian) listOf("Обычная покупка","Со скидкой","Карточка магазина")
-                else listOf("Standard purchase","Discounted purchase","Store card")
-            for ((index, title) in titles.withIndex()) {
-                Column(Modifier.widthIn(max=300.dp).background(sample[ColorRole.ROW], RoundedCornerShape(6.dp)).padding(7.dp),
-                    verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    Text(title, color=sample[ColorRole.MUTED], style=MaterialTheme.typography.labelSmall)
-                    Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        if (index>0) Text("−50%", Modifier.background(sample[ColorRole.SELECTED],RoundedCornerShape(4.dp))
-                            .padding(horizontal=5.dp, vertical=3.dp), color=sample[ColorRole.SELECTED_TEXT],
-                            fontWeight=FontWeight.SemiBold)
-                        Column(Modifier.weight(1f, fill=false), horizontalAlignment=Alignment.End) {
-                            for (old in if (index>0) listOf(true,false) else listOf(false)) {
-                                val amount = BigDecimal.valueOf(amounts[index].toLong() * if (old) 2 else 1)
-                                SteamPreviewAmount("${Conversion.display(amount,locale)} $unit",
-                                    "≈ ${Conversion.display(amount*rate,locale)} $currency", prefs, ink, font, sample, old)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Text(tr(russian,"Демонстрационный курс","Sample rate") +
-            "  1 $source = ${Conversion.display(rate,locale)} ${prefs.target}",
-            color=p[ColorRole.MUTED], style=MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable private fun SteamPreviewAmount(amount: String, converted: String, prefs: SteamPreferences,
-    ink: Color, font: androidx.compose.ui.unit.TextUnit, p: DesktopPalette, previous: Boolean) {
-    val decoration = if (previous) androidx.compose.ui.text.style.TextDecoration.LineThrough
-        else androidx.compose.ui.text.style.TextDecoration.None
-    val original = p[if (previous) ColorRole.MUTED else ColorRole.TEXT]
-    val originalSize = if (previous) 11.sp else 14.sp
-    val show = !previous || prefs.previous
-    if (prefs.beside) FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(amount, color = original, fontSize = originalSize, textDecoration = decoration)
-        if (show) Text(converted, color = ink, fontSize = font, textDecoration = decoration)
-    } else Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(amount, color = original, fontSize = originalSize, textDecoration = decoration)
-        if (show) Text(converted, color = ink, fontSize = font, textDecoration = decoration)
-    }
-}
-
 private fun steamStateText(state: String, russian: Boolean): String = when (state) {
     "disabled" -> tr(russian, "Функция отключена", "Disabled")
     "steam_exiting" -> tr(russian, "Steam завершает работу", "Steam is exiting")
@@ -1360,7 +1330,8 @@ private fun steamStateText(state: String, russian: Boolean): String = when (stat
     "not_installed" -> tr(russian, "Steam не обнаружен", "Steam installation not found")
     "installation_unconfirmed" -> tr(russian, "Не удалось подтвердить установку Steam", "Steam installation could not be verified")
     "steam_not_running" -> tr(russian, "Ожидание запуска Steam", "Waiting for Steam to start")
-    "debug_port_missing" -> tr(russian, "Отладочный порт 8080 не найден", "Debug port 8080 was not found")
+    "debug_port_missing" -> tr(russian, "Порт 8080 не найден. Ожидание безопасного восстановления Steam.",
+        "Port 8080 was not found. Waiting until Steam can be safely restored.")
     "port_other_process" -> tr(russian, "Порт 8080 принадлежит другому процессу", "Port 8080 belongs to another process")
     "port_external_address" -> tr(russian, "Порт 8080 доступен не только локально; подключение запрещено", "Port 8080 is not loopback-only; connection rejected")
     "port_multiple_listeners" -> tr(russian, "У порта 8080 несколько неподтверждённых слушателей", "Port 8080 has multiple unverified listeners")
@@ -1386,42 +1357,67 @@ private fun steamStateText(state: String, russian: Boolean): String = when (stat
     else -> tr(russian, "Соединение потеряно или произошла ошибка", "Connection lost or error")
 }
 
+@Composable private fun GeneralHeading(label: String, p: DesktopPalette) {
+    HorizontalDivider(Modifier.padding(vertical = 5.dp), color = p[ColorRole.DIVIDER])
+    Text(label, style = MaterialTheme.typography.titleMedium, color = p[ColorRole.TEXT])
+}
+
+@Composable private fun NavigationGroup(label: String, compact: Boolean, p: DesktopPalette) {
+    if (compact) HorizontalDivider(Modifier.padding(horizontal = 7.dp, vertical = 5.dp), color = p[ColorRole.DIVIDER])
+    else Text(label, Modifier.padding(start = 8.dp, top = 4.dp, bottom = 1.dp), color = p[ColorRole.MUTED],
+        fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = .7.sp, fontWeight = FontWeight.SemiBold)
+}
+
 @Composable private fun SettingsNavigation(current: Screen, russian: Boolean, p: DesktopPalette,
-    modifier: Modifier, compact: Boolean, navigate: (Screen) -> Unit) {
-    val links = listOf(
-        Triple(Screen.SETTINGS, tr(russian, "Общие", "General"), Icons.Default.Settings),
-        Triple(Screen.CURRENCIES, tr(russian, "Мои валюты", "Currencies"), Icons.Default.List),
-        Triple(Screen.RATES, tr(russian, "Курсы валют", "Exchange rates"), Icons.Default.CurrencyExchange),
-        Triple(Screen.APPEARANCE, tr(russian, "Оформление", "Appearance"), Icons.Default.Palette),
-        Triple(Screen.TEXT_CONVERSION, tr(russian, "Конвертация текста", "Text conversion"), Icons.Default.Keyboard),
-        Triple(Screen.REMEMBERED, tr(russian, "Запомненные валюты", "Remembered currencies"), Icons.Default.List),
-        Triple(Screen.ABOUT, tr(russian, "О приложении", "About"), Icons.Default.Info),
-        Triple(Screen.STEAM, "Steam", Icons.Default.Storefront))
-    Column(modifier.background(p[ColorRole.SECONDARY]).verticalScroll(rememberScrollState())
-        .padding(if (compact) 5.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        NavigationItem(tr(russian, "Конвертер", "Converter"), Icons.Default.Home,
-            false, p, compact) { navigate(Screen.HOME) }
-        if (!compact) Text(tr(russian, "Настройки", "Settings"), Modifier.padding(vertical = 9.dp),
-            color = p[ColorRole.TEXT], style = MaterialTheme.typography.titleMedium)
-        links.forEach { (target, label, icon) ->
-            NavigationItem(label, icon, target == current, p, compact) { navigate(target) }
+    modifier: Modifier, compact: Boolean, toggle: () -> Unit, navigate: (Screen) -> Unit) {
+    Column(modifier.background(p[ColorRole.SECONDARY]).padding(horizontal = if (compact) 5.dp else 9.dp)) {
+        IconButton(toggle, Modifier.align(if (compact) Alignment.CenterHorizontally else Alignment.End).size(32.dp)) {
+            Icon(if (compact) Icons.Default.ChevronRight else Icons.Default.ChevronLeft,
+                if (compact) tr(russian, "Развернуть панель", "Expand sidebar")
+                else tr(russian, "Свернуть панель", "Collapse sidebar"),
+                Modifier.size(20.dp), tint = p[ColorRole.ICON])
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            NavigationItem(tr(russian, "Конвертер", "Converter"), Icons.Default.Home,
+                false, p, compact) { navigate(Screen.HOME) }
+            NavigationGroup(tr(russian, "НАСТРОЙКИ", "SETTINGS"), compact, p)
+            NavigationItem(tr(russian, "Общие", "General"), Icons.Default.Settings,
+                current == Screen.SETTINGS, p, compact) { navigate(Screen.SETTINGS) }
+            NavigationItem(tr(russian, "Мои валюты", "My currencies"), Icons.Default.List,
+                current == Screen.CURRENCIES, p, compact) { navigate(Screen.CURRENCIES) }
+            NavigationItem(tr(russian, "Курсы валют", "Exchange rates"), Icons.Default.CurrencyExchange,
+                current == Screen.RATES, p, compact) { navigate(Screen.RATES) }
+            NavigationItem(tr(russian, "Ассоциации валют", "Currency Associations"), Icons.Default.Link,
+                current == Screen.REMEMBERED, p, compact) { navigate(Screen.REMEMBERED) }
+            NavigationGroup(tr(russian, "ИНСТРУМЕНТЫ", "TOOLS"), compact, p)
+            NavigationItem(tr(russian, "Конвертация текста", "Text conversion"), Icons.Default.Keyboard,
+                current == Screen.TEXT_CONVERSION, p, compact) { navigate(Screen.TEXT_CONVERSION) }
+            NavigationItem("Steam", Icons.Default.Storefront, current == Screen.STEAM, p, compact) { navigate(Screen.STEAM) }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable private fun NavigationItem(label: String, icon: ImageVector, selected: Boolean,
     p: DesktopPalette, compact: Boolean, action: () -> Unit) {
-    Surface(onClick = action, shape = RoundedCornerShape(10.dp),
-        color = p[if (selected) ColorRole.SELECTED else ColorRole.SECONDARY]) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 10.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            val color = p[if (selected) ColorRole.SELECTED_TEXT else ColorRole.TEXT]
-            Icon(icon, label, Modifier.size(16.dp), tint = color)
-            if (!compact) Text(label, Modifier.padding(start = 9.dp), color = color,
-                style = MaterialTheme.typography.bodySmall)
+    val item: @Composable () -> Unit = {
+        Surface(onClick = action, shape = RoundedCornerShape(6.dp),
+            color = p[if (selected) ColorRole.SELECTED else ColorRole.SECONDARY]) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 16.dp else 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                val color = p[if (selected) ColorRole.SELECTED_TEXT else ColorRole.TEXT]
+                Icon(icon, label, Modifier.size(16.dp), tint = color)
+                if (!compact) Text(label, Modifier.padding(start = 9.dp), color = color,
+                    style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
+    if (!compact) item() else TooltipArea(tooltip = {
+        Surface(color = p[ColorRole.DIALOG], shadowElevation = 3.dp, shape = RoundedCornerShape(4.dp)) {
+            Text(label, Modifier.padding(7.dp), color = p[ColorRole.DIALOG_TEXT])
+        }
+    }, content = item)
 }
 
 @Composable internal fun FlagIcon(info: CurrencyInfo, width: Dp) {
@@ -1438,26 +1434,15 @@ private fun steamStateText(state: String, russian: Boolean): String = when (stat
     }
 }
 
-private fun initialWindowPosition(): WindowPosition {
-    if (SteamBuild.testOption("SECOND_MONITOR") != "1") return WindowPosition.PlatformDefault
-    return runCatching {
-        val graphics = GraphicsEnvironment.getLocalGraphicsEnvironment()
-        val secondary = graphics.screenDevices.firstOrNull {
-            it.getIDstring() != graphics.defaultScreenDevice.getIDstring()
-        }
-            ?: return WindowPosition.PlatformDefault
-        val bounds = secondary.defaultConfiguration.bounds
-        WindowPosition((bounds.x + 60).dp, (bounds.y + 60).dp)
-    }.getOrDefault(WindowPosition.PlatformDefault)
-}
-
-private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
+internal class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
     operator fun get(role: ColorRole): Color = Color(0xFF000000 or preset.hex(role, dark).toLong(16))
 }
 
 @Composable private fun DesktopTheme(p: DesktopPalette, content: @Composable () -> Unit) {
     val base = if (p.dark) darkColorScheme() else lightColorScheme()
-    MaterialTheme(colorScheme = base.copy(
+    MaterialTheme(typography = remember { desktopType() }, shapes = Shapes(
+        small = RoundedCornerShape(5.dp), medium = RoundedCornerShape(6.dp), large = RoundedCornerShape(8.dp)),
+        colorScheme = base.copy(
         primary = p[ColorRole.BUTTON], onPrimary = p[ColorRole.ON_BUTTON],
         primaryContainer = p[ColorRole.SELECTED], onPrimaryContainer = p[ColorRole.SELECTED_TEXT],
         secondary = p[ColorRole.BUTTON], onSecondary = p[ColorRole.ON_BUTTON],
@@ -1471,53 +1456,96 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
         outline = p[ColorRole.BORDER], outlineVariant = p[ColorRole.DIVIDER],
         error = p[ColorRole.ERROR_TEXT], errorContainer = p[ColorRole.ERROR]
     )) {
-        CompositionLocalProvider(LocalContentColor provides p[ColorRole.TEXT]) { content() }
+        CompositionLocalProvider(LocalContentColor provides p[ColorRole.TEXT],
+            LocalMinimumInteractiveComponentSize provides 32.dp,
+            LocalScrollbarStyle provides LocalScrollbarStyle.current.copy(
+                thickness = 7.dp, unhoverColor = p[ColorRole.MUTED].copy(alpha = .4f),
+                hoverColor = p[ColorRole.BUTTON])) { content() }
     }
 }
 
 @Composable private fun Action(label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     secondary: Boolean = false, enabled: Boolean = true) {
     val p = MaterialTheme.colorScheme
-    Button(onClick, modifier.heightIn(min = 44.dp), enabled = enabled,
-        shape = RoundedCornerShape(15.dp),
+    Button(onClick, modifier.heightIn(min = 34.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), enabled = enabled,
+        shape = RoundedCornerShape(6.dp),
         colors = ButtonDefaults.buttonColors(containerColor = if (secondary) p.primaryContainer else p.primary,
             contentColor = if (secondary) p.onPrimaryContainer else p.onPrimary)) { Text(label) }
 }
 
 @Composable private fun Header(title: String, back: () -> Unit, p: DesktopPalette) {
-    Text(title, Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
+    Text(title, Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp),
         style = MaterialTheme.typography.titleMedium, color = p[ColorRole.TEXT])
+}
+
+@Composable private fun HomeScaleControls(controller: DesktopController, scale: Int, russian: Boolean,
+    popup: Boolean) {
+    val title = tr(russian, "Масштаб главного экрана", "Main screen scale")
+    fun applyScale(next: Int) {
+        controller.editDesktop { it.copy(homeScale = next) }
+    }
+    Text(title, style = if (popup) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge)
+    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        DesktopButton({ applyScale(scale - HOME_SCALES.step) }, Modifier.width(40.dp),
+            enabled = scale > HOME_SCALES.first) { Text("−") }
+        Text("$scale%", Modifier.width(62.dp), textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
+        DesktopButton({ applyScale(scale + HOME_SCALES.step) }, Modifier.width(40.dp),
+            enabled = scale < HOME_SCALES.last) { Text("+") }
+        Spacer(Modifier.width(8.dp))
+        DesktopButton({ applyScale(100) }, enabled = scale != 100) {
+            Text(if (popup) tr(russian, "Сбросить", "Reset") else tr(russian, "Сброс", "Reset"))
+        }
+    }
+    if (popup) Slider(value = scale.toFloat(), onValueChange = { applyScale(nearestHomeScale(it)) },
+        valueRange = HOME_SCALES.first.toFloat()..HOME_SCALES.last.toFloat(),
+        steps = HOME_SCALES.count() - 2, modifier = Modifier.fillMaxWidth().semantics { contentDescription = title })
 }
 
 @Composable private fun ColumnScope.Home(controller: DesktopController, settings: UserSettings, input: InputState,
     rates: RateState, desktop: DesktopPreferences, russian: Boolean, locale: Locale, p: DesktopPalette,
-    openSettings: () -> Unit) {
+    zoomModifier: Modifier, toggleScale: () -> Unit, openSettings: () -> Unit) {
     var pasteError by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
     val snapshot = rates.snapshot
     val rateDate = snapshot?.let { rateTime(it, locale) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (rates.refreshing) tr(russian, "Обновление…", "Updating…") else
-            rateDate?.let { tr(russian, "Курсы: ", "Rates: ") + it } ?: tr(russian, "Нет курсов", "No rates"),
-            Modifier.weight(1f), color = p[ColorRole.MUTED], style = MaterialTheme.typography.labelSmall)
-        IconButton({ controller.refreshAsync(true) }, Modifier.size(32.dp), enabled = !rates.refreshing) {
-            Icon(Icons.Default.Refresh, tr(russian, "Обновить курсы", "Refresh rates"),
-                Modifier.size(18.dp), tint = p[ColorRole.ICON])
+    var requestEdit by remember(input.code) { mutableStateOf(true) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val narrowToolbar = maxWidth < 390.dp
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (rates.refreshing) tr(russian, "Обновление…", "Updating…") else
+                rateDate?.let { tr(russian, "Курсы: ", "Rates: ") + it } ?: tr(russian, "Нет курсов", "No rates"),
+                Modifier.weight(1f), color = p[ColorRole.MUTED], style = MaterialTheme.typography.bodySmall)
+            val pasteLabel = tr(russian, "Вставить сумму", "Paste amount")
+            val paste = { pasteError = !controller.paste(readClipboard().orEmpty()) }
+            if (narrowToolbar) {
+                IconButton(paste, Modifier.size(32.dp)) {
+                    Icon(Icons.Default.ContentPaste, pasteLabel, Modifier.size(18.dp), tint = p[ColorRole.ICON])
+                }
+            } else DesktopButton(paste) {
+                Icon(Icons.Default.ContentPaste, null, Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(pasteLabel)
+            }
+            Spacer(Modifier.width(6.dp))
+            IconButton({ controller.refreshAsync(true) }, Modifier.size(32.dp), enabled = !rates.refreshing) {
+                Icon(Icons.Default.Refresh, tr(russian, "Обновить курсы", "Refresh rates"),
+                    Modifier.size(18.dp), tint = p[ColorRole.ICON])
+            }
+            IconButton(toggleScale, zoomModifier.size(32.dp)) {
+                Icon(Icons.Default.ZoomIn, tr(russian, "Масштаб главного экрана", "Main screen scale"),
+                    Modifier.size(18.dp), tint = p[ColorRole.ICON])
+            }
+            IconButton(openSettings, Modifier.size(32.dp)) { Icon(Icons.Default.Settings,
+                tr(russian, "Настройки", "Settings"), Modifier.size(18.dp), tint = p[ColorRole.ICON]) }
         }
-        IconButton(openSettings, Modifier.size(32.dp)) { Icon(Icons.Default.Settings,
-            tr(russian, "Настройки", "Settings"), Modifier.size(18.dp), tint = p[ColorRole.ICON]) }
     }
-    TextButton(onClick = {
-        pasteError = !controller.paste(readClipboard().orEmpty())
-    }) { Icon(Icons.Default.ContentPaste, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp));
-        Text(tr(russian, "Вставить сумму", "Paste amount"), style = MaterialTheme.typography.labelMedium) }
     if (pasteError) Info(tr(russian, "Не удалось распознать одну сумму в буфере обмена.",
         "Could not recognize one amount in the clipboard."), p, warning = true)
     if (unavailable) Info(tr(russian, "Для смены валюты сначала загрузите её курс.",
         "Download this currency's rate before changing the source."), p, warning = true)
     if (snapshot == null) Info(tr(russian, "Курсы ещё не загружены. Ввод суммы доступен.",
         "No saved rates yet. You can still enter an amount."), p, warning = true)
-    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp),
+    DesktopList(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(settings.selected, key = { it }) { code ->
             val info = controller.catalogByCode[code] ?: CurrencyInfo(code, code, code, "")
@@ -1526,21 +1554,21 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
             val shown = value?.let { displayAmount(it, locale) } ?: "—"
             Surface(onClick = { if (code != input.code) unavailable = !controller.choose(code) },
                 color = p[if (code == input.code) ColorRole.SELECTED else ColorRole.ROW],
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(6.dp),
                 border = if (code == input.code) BorderStroke(1.dp, p[ColorRole.CURSOR]) else null) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FlagIcon(info, 24.dp)
                     Column(Modifier.weight(.85f)) {
                         Text(code, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                             color = p[if (code == input.code) ColorRole.SELECTED_TEXT else ColorRole.TEXT])
-                        Text(info.name(russian), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        Text(info.name(russian), fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             color = p[if (code == input.code) ColorRole.SELECTED_TEXT else ColorRole.MUTED])
                     }
                     if (code == input.code) EditableAmountField(input, locale, controller, p,
-                        Modifier.weight(1.15f))
+                        Modifier.weight(1.15f), requestEdit) { requestEdit = false }
                     else Text(shown, Modifier.weight(1.15f), textAlign = TextAlign.End, fontSize = 18.sp,
-                        fontWeight = FontWeight.Medium, maxLines = 2, color = p[ColorRole.TEXT])
+                        fontWeight = FontWeight.Medium, color = p[ColorRole.TEXT])
                 }
             }
         }
@@ -1548,11 +1576,18 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
 }
 
 @Composable private fun EditableAmountField(input: InputState, locale: Locale,
-    controller: DesktopController, p: DesktopPalette, modifier: Modifier = Modifier) {
+    controller: DesktopController, p: DesktopPalette, modifier: Modifier, requestEdit: Boolean,
+    requested: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val manager = LocalFocusManager.current
     var field by remember(input.code) { mutableStateOf(TextFieldValue(input.raw,
         TextRange(if (input.replace) 0 else input.raw.length, input.raw.length))) }
-    LaunchedEffect(input.code) { focus.requestFocus() }
+    LaunchedEffect(input.code, requestEdit) {
+        if (requestEdit) {
+            focus.requestFocus()
+            requested()
+        }
+    }
     LaunchedEffect(input.raw) {
         if (field.text != input.raw) field = field.copy(text = input.raw,
             selection = TextRange(field.selection.start.coerceAtMost(input.raw.length)))
@@ -1563,67 +1598,30 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
         val changed = raw != field.text
         field = updated.copy(text = raw, selection = selection)
         if (changed) controller.setAmount(raw)
-    }, modifier.focusRequester(focus), singleLine = true,
+    }, modifier.focusRequester(focus).onFocusChanged {
+        if (!it.isFocused && !requestEdit) field = field.copy(selection = TextRange(field.text.length))
+    }.onPreviewKeyEvent {
+        if (it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter)) {
+            manager.clearFocus()
+            true
+        } else false
+    },
         visualTransformation = remember(locale) { AmountVisualTransformation(locale) },
         cursorBrush = SolidColor(p[ColorRole.CURSOR]),
         textStyle = TextStyle(color = p[ColorRole.SELECTED_TEXT], fontSize = 18.sp,
             fontWeight = FontWeight.Medium, textAlign = TextAlign.End))
 }
 
-@Composable private fun SettingsScreen(controller: DesktopController, settings: UserSettings, rates: RateState,
-    russian: Boolean, locale: Locale, p: DesktopPalette, ratesOnly: Boolean) {
-    val desktop by controller.desktop.collectAsState()
+@Composable private fun RatesScreen(controller: DesktopController, settings: UserSettings, rates: RateState,
+    russian: Boolean, locale: Locale, p: DesktopPalette) {
     val attempts by controller.rateAttempts.collectAsState()
-    var autoStartError by remember { mutableStateOf<String?>(null) }
-    Header(if (ratesOnly) tr(russian, "Курсы валют", "Exchange rates")
-        else tr(russian, "Общие", "General"), {}, p)
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-        if (!ratesOnly) {
-        item {
-            Text(tr(russian, "Язык приложения", "Application language"),
-                style = MaterialTheme.typography.bodySmall, color = p[ColorRole.MUTED])
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("system" to tr(russian, "Как в системе", "System"), "ru" to "Русский", "en" to "English").forEach { (id, label) ->
-                    FilterChip(settings.language == id, { controller.edit { it.copy(language = id) } },
-                        label = { Text(label) })
-                }
-            }
-        }
-        item { HorizontalDivider(Modifier.padding(vertical = 10.dp), color = p[ColorRole.DIVIDER]) }
-        item { Text(tr(russian, "Поведение приложения", "Application behavior"),
-            style = MaterialTheme.typography.titleMedium) }
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr(russian, "Запускать вместе с Windows", "Start with Windows"), Modifier.weight(1f))
-                Switch(desktop.autoStart, { checked ->
-                    autoStartError = WindowsIntegration.setAutoStart(checked)
-                    if (autoStartError == null) controller.editDesktop { it.copy(autoStart = checked) }
-                })
-            }
-            if (SteamBuild.portable) Text(tr(russian,
-                "Запись автозагрузки привязана к папке. Перед переносом выключите автозагрузку и включите её из новой папки.",
-                "The startup entry uses the current folder. Turn it off before moving the folder, then enable it from the new location."),
-                style = MaterialTheme.typography.bodySmall, color = p[ColorRole.MUTED])
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr(russian, "Сворачивать в трей", "Minimize to tray"), Modifier.weight(1f))
-                Switch(desktop.minimizeToTray,
-                    { checked -> controller.editDesktop { it.copy(minimizeToTray = checked) } })
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr(russian, "Расширять окно при открытии настроек", "Expand window for settings"),
-                    Modifier.weight(1f))
-                Switch(desktop.expandSettings,
-                    { checked -> controller.editDesktop { it.copy(expandSettings = checked) } })
-            }
-            autoStartError?.let { Info(it, p, warning = true) }
-        }
-        }
-        if (ratesOnly) {
+    Header(tr(russian, "Курсы валют", "Exchange rates"), {}, p)
+    DesktopList(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
         item { Text(tr(russian, "Источник курсов", "Rate source"), style = MaterialTheme.typography.titleMedium) }
         items(RateSources.all, key = { it.id }) { source ->
             Surface(onClick = { controller.edit { it.copy(rateSourceId = source.id) } },
                 color = p[if (settings.rateSourceId == source.id) ColorRole.SELECTED else ColorRole.ROW],
-                shape = RoundedCornerShape(12.dp)) {
+                shape = RoundedCornerShape(6.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -1656,7 +1654,7 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
                 "Source unavailable or returned invalid data. Saved rates were kept."), p, warning = true) }
         }
         item { Action(if (rates.refreshing) tr(russian, "Загрузка…", "Updating…") else tr(russian, "Обновить курсы", "Refresh rates"),
-            { controller.refreshAsync(true) }, Modifier.fillMaxWidth(), enabled = !rates.refreshing) }
+            { controller.refreshAsync(true) }, enabled = !rates.refreshing) }
         item {
             Text(tr(russian, "Последние запросы", "Recent requests"), style = MaterialTheme.typography.titleMedium)
             attempts.takeLast(8).asReversed().forEach { attempt ->
@@ -1671,8 +1669,6 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
                     color = p[ColorRole.MUTED], style = MaterialTheme.typography.bodySmall)
             }
         }
-        }
-        item { Text("Konlyut $productVersion", color = p[ColorRole.MUTED], style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -1684,22 +1680,22 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
     val captureFocus = remember { FocusRequester() }
     LaunchedEffect(capturing) { if (capturing) captureFocus.requestFocus() }
     Header(tr(russian, "Конвертация текста", "Text conversion"), back, p)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+    DesktopScroll(Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(tr(russian, "Глобальная горячая клавиша", "Global shortcut"), Modifier.weight(1f),
                 color = p[ColorRole.TEXT])
-            Switch(desktop.hotkeyEnabled, enableShortcut)
+            DesktopSwitch(desktop.hotkeyEnabled, enableShortcut)
         }
         Text(tr(russian, "После нажатия сочетания используется Windows UI Automation; при необходимости — безопасное копирование текста.",
             "After the shortcut, Windows UI Automation is tried first, then a guarded text copy if needed."),
             style = MaterialTheme.typography.bodySmall, color = p[ColorRole.MUTED])
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Action(if (capturing) tr(russian, "Нажмите сочетание…", "Press a shortcut…") else desktop.hotkey,
                 { capture(!capturing) }, Modifier.focusRequester(captureFocus), secondary = true)
-            if (capturing) TextButton({ capture(false) }) {
+            if (capturing) DesktopButton({ capture(false) }) {
                 Text(tr(russian, "Отмена", "Cancel")) }
-            TextButton(resetShortcut) {
+            DesktopButton(resetShortcut) {
                 Text(tr(russian, "Сброс", "Reset"))
             }
         }
@@ -1763,15 +1759,15 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
         info.code !in settings.selected && (rates.snapshot == null || info.code in rates.snapshot!!.rates) &&
             (info.code.contains(search, true) || info.name(russian).contains(search, true))
     }
-    LazyColumn(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+    DesktopList(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
         listEdges[0] = coordinates.positionInWindow().y
         listEdges[1] = listEdges[0] + coordinates.size.height
     }, state = listState, contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item { Text(tr(russian, "ВЫБРАНО", "SELECTED"), color = p[ColorRole.MUTED]) }
         items(selected, key = { it }) { code ->
             val info = controller.catalogByCode[code] ?: CurrencyInfo(code, code, code, "")
-            Surface(color = p[ColorRole.ROW], shape = RoundedCornerShape(16.dp)) {
+            Surface(color = p[ColorRole.ROW], shape = RoundedCornerShape(6.dp)) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     FlagIcon(info, 24.dp)
                     Column(Modifier.weight(1f).padding(start = 8.dp)) {
@@ -1802,7 +1798,7 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
                                     dragOffset += threshold
                             }
                         }, tint = p[ColorRole.ICON])
-                    TextButton({ removalUnavailable = !controller.removeCurrency(code) },
+                    DesktopButton({ removalUnavailable = !controller.removeCurrency(code) },
                         enabled = settings.selected.size > 1) { Text("×") }
                 }
             }
@@ -1811,7 +1807,7 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
             Modifier.padding(top = 16.dp), color = p[ColorRole.MUTED]) }
         items(available, key = { it.code }) { info ->
             Surface(onClick = { controller.edit { it.copy(selected = it.selected + info.code) } },
-                color = p[ColorRole.ROW], shape = RoundedCornerShape(16.dp)) {
+                color = p[ColorRole.ROW], shape = RoundedCornerShape(6.dp)) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     FlagIcon(info, 24.dp)
                     Column(Modifier.weight(1f).padding(start = 8.dp)) {
@@ -1827,7 +1823,7 @@ private class DesktopPalette(val preset: ThemePreset, val dark: Boolean) {
 
 @Composable private fun Info(message: String, p: DesktopPalette, warning: Boolean = false) {
     Surface(Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        color = p[if (warning) ColorRole.WARNING else ColorRole.INFO], shape = RoundedCornerShape(16.dp)) {
+        color = p[if (warning) ColorRole.WARNING else ColorRole.INFO], shape = RoundedCornerShape(6.dp)) {
         Text(message, Modifier.padding(12.dp), color = p[if (warning) ColorRole.WARNING_TEXT else ColorRole.INFO_TEXT],
             style = MaterialTheme.typography.bodySmall)
     }
@@ -1846,41 +1842,59 @@ private fun writeClipboard(value: String) = runCatching {
     Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null)
 }.isSuccess
 
-@Composable private fun AppearanceScreen(controller: DesktopController, settings: UserSettings,
-    russian: Boolean, p: DesktopPalette, back: () -> Unit,
-    editorActive: (Boolean) -> Unit, onEditorEscape: ((() -> Unit)?) -> Unit) {
-    val editorSmoke = SteamBuild.testOption("SECOND_MONITOR") == "1" &&
-        SteamBuild.testOption("THEME_EDITOR") == "1"
-    val smokePreset = remember(editorSmoke) {
-        if (editorSmoke) ThemePreset(id = "smoke-preview", name = "Preview") else null
-    }
-    var draft by remember { mutableStateOf<ThemePreset?>(smokePreset) }
-    var name by remember { mutableStateOf(smokePreset?.name.orEmpty()) }
+@Composable private fun GeneralSettings(controller: DesktopController, settings: UserSettings,
+    russian: Boolean, p: DesktopPalette, editorActive: (Boolean) -> Unit,
+    onEditorEscape: ((() -> Unit)?) -> Unit, about: @Composable () -> Unit) {
+    val desktop by controller.desktop.collectAsState()
+    var autoStartError by remember { mutableStateOf<String?>(null) }
+    var draft by remember { mutableStateOf<ThemePreset?>(null) }
+    var name by remember { mutableStateOf("") }
     var darkEditor by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<ThemePreset?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
-    var initialDraft by remember { mutableStateOf<ThemePreset?>(smokePreset) }
-    var initialName by remember { mutableStateOf(smokePreset?.name.orEmpty()) }
+    var initialDraft by remember { mutableStateOf<ThemePreset?>(null) }
+    var initialName by remember { mutableStateOf("") }
     LaunchedEffect(draft != null) { editorActive(draft != null) }
     DisposableEffect(Unit) { onDispose { editorActive(false) } }
     fun leaveEditor() {
-        if (draft == null) back()
-        else if (draft == initialDraft && name == initialName) draft = null
+        if (draft == initialDraft && name == initialName) draft = null
         else confirmDiscard = true
     }
-    if (draft == null) Header(tr(russian, "Оформление", "Appearance"), ::leaveEditor, p)
     if (draft == null) {
-        LazyColumn(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-            if (event.type == KeyEventType.KeyDown &&
-                (event.nativeKeyEvent as? AwtKeyEvent)?.keyCode == AwtKeyEvent.VK_ESCAPE) {
-                leaveEditor(); true
-            } else false
-        }, verticalArrangement = Arrangement.spacedBy(9.dp),
-            contentPadding = PaddingValues(bottom = 20.dp)) {
-            item {
-                Text(tr(russian, "Стандартная тема", "Standard theme"), style = MaterialTheme.typography.titleLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Header(tr(russian, "Общие", "General"), {}, p)
+        DesktopScroll(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr(russian, "Язык приложения", "Application language"),
+                style = MaterialTheme.typography.titleMedium, color = p[ColorRole.TEXT])
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("system" to tr(russian, "Как в системе", "System"), "ru" to "Русский", "en" to "English").forEach { (id, label) ->
+                    FilterChip(settings.language == id, { controller.edit { it.copy(language = id) } },
+                        label = { Text(label) })
+                }
+            }
+            GeneralHeading(tr(russian, "Поведение приложения", "Application behavior"), p)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr(russian, "Запускать вместе с Windows", "Start with Windows"), Modifier.weight(1f))
+                DesktopSwitch(desktop.autoStart, { checked ->
+                    autoStartError = WindowsIntegration.setAutoStart(checked)
+                    if (autoStartError == null) controller.editDesktop { it.copy(autoStart = checked) }
+                })
+            }
+            if (SteamBuild.portable) Text(tr(russian,
+                "Запись автозагрузки привязана к папке. Перед переносом выключите автозагрузку и включите её из новой папки.",
+                "The startup entry uses the current folder. Turn it off before moving the folder, then enable it from the new location."),
+                style = MaterialTheme.typography.bodySmall, color = p[ColorRole.MUTED])
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr(russian, "Сворачивать в трей", "Minimize to tray"), Modifier.weight(1f))
+                DesktopSwitch(desktop.minimizeToTray,
+                    { checked -> controller.editDesktop { it.copy(minimizeToTray = checked) } })
+            }
+            autoStartError?.let { Info(it, p, warning = true) }
+            GeneralHeading(tr(russian, "Оформление", "Appearance"), p)
+            HomeScaleControls(controller, desktop.homeScale, russian, popup = false)
+            Column {
+                Text(tr(russian, "Стандартная тема", "Standard theme"), style = MaterialTheme.typography.bodyLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("system" to tr(russian, "Системная", "System"),
                         "light" to tr(russian, "Светлая", "Light"), "dark" to tr(russian, "Тёмная", "Dark")).forEach { (id, label) ->
                         FilterChip(settings.presetId == "default" && settings.theme == id,
@@ -1888,8 +1902,8 @@ private fun writeClipboard(value: String) = runCatching {
                     }
                 }
             }
-            item {
-                Text(tr(russian, "Пользовательские темы", "Custom themes"), style = MaterialTheme.typography.titleLarge)
+            Column {
+                Text(tr(russian, "Пользовательские темы", "Custom themes"), style = MaterialTheme.typography.bodyLarge)
                 Action(tr(russian, "Создать тему", "Create theme"), {
                     val basis = settings.preset
                     val light = ColorRole.entries.associate { it.name to basis.hex(it, false) }
@@ -1900,11 +1914,11 @@ private fun writeClipboard(value: String) = runCatching {
                         mode = if (settings.presetId == "default") settings.theme else basis.mode)
                     name = draft!!.name
                     initialDraft = draft; initialName = name
-                }, Modifier.fillMaxWidth())
+                })
             }
-            items(settings.presets.filter { it.id != "default" }, key = { it.id }) { theme ->
+            settings.presets.filter { it.id != "default" }.forEach { theme ->
                 Surface(color = p[if (settings.presetId == theme.id) ColorRole.SELECTED else ColorRole.ROW],
-                    shape = RoundedCornerShape(16.dp)) {
+                    shape = RoundedCornerShape(6.dp)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             listOf(ColorRole.MAIN, ColorRole.BUTTON, ColorRole.SELECTED).forEach { role ->
@@ -1915,23 +1929,23 @@ private fun writeClipboard(value: String) = runCatching {
                                 style = MaterialTheme.typography.titleSmall, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             if (settings.presetId != theme.id)
-                                TextButton({ controller.edit { it.copy(presetId = theme.id) } }) {
+                                DesktopButton({ controller.edit { it.copy(presetId = theme.id) } }) {
                                     Text(tr(russian, "Применить", "Apply"))
                                 }
-                            TextButton({ draft = theme; name = theme.name; initialDraft = theme; initialName = name }) {
+                            DesktopButton({ draft = theme; name = theme.name; initialDraft = theme; initialName = name }) {
                                 Text(tr(russian, "Изменить", "Edit"))
                             }
-                            TextButton({ exportTheme(theme)?.let { error = it } }) {
+                            DesktopButton({ exportTheme(theme)?.let { error = it } }) {
                                 Text(tr(russian, "Экспорт", "Export"))
                             }
-                            TextButton({ deleting = theme }) { Text(tr(russian, "Удалить", "Delete")) }
+                            DesktopButton({ deleting = theme }) { Text(tr(russian, "Удалить", "Delete")) }
                         }
                     }
                 }
             }
-            item {
+            Column {
                 Action(tr(russian, "Импортировать тему из файла", "Import theme from file"), {
                     val result = importTheme()
                     if (result == null) return@Action
@@ -1943,9 +1957,12 @@ private fun writeClipboard(value: String) = runCatching {
                         is StyleFileCodec.DecodeResult.Failure -> error = tr(russian,
                             "Файл темы повреждён или не поддерживается.", "The theme file is damaged or unsupported.")
                     }
-                }, Modifier.fillMaxWidth(), secondary = true)
+                }, secondary = true)
                 error?.let { Info(it, p, warning = true) }
             }
+            GeneralHeading(tr(russian, "О приложении", "About"), p)
+            about()
+            Spacer(Modifier.height(8.dp))
         }
     } else {
         val current = draft!!
@@ -1960,23 +1977,23 @@ private fun writeClipboard(value: String) = runCatching {
                 draft = null
             })
     }
-    if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false },
+    if (confirmDiscard) DesktopDialog(onDismissRequest = { confirmDiscard = false },
         title = { Text(tr(russian, "Отменить изменения?", "Discard changes?")) },
         text = { Text(tr(russian, "Несохранённые изменения темы будут потеряны.",
             "Unsaved theme changes will be lost.")) },
-        confirmButton = { TextButton({ draft = null; confirmDiscard = false }) {
+        confirmButton = { DesktopButton({ draft = null; confirmDiscard = false }, guarded = true) {
             Text(tr(russian, "Отменить изменения", "Discard")) } },
-        dismissButton = { TextButton({ confirmDiscard = false }) {
+        dismissButton = { DesktopButton({ confirmDiscard = false }) {
             Text(tr(russian, "Продолжить", "Keep editing")) } })
     deleting?.let { theme ->
-        AlertDialog(onDismissRequest = { deleting = null },
+        DesktopDialog(onDismissRequest = { deleting = null },
             title = { Text(tr(russian, "Удалить тему?", "Delete theme?")) }, text = { Text(theme.name) },
-            confirmButton = { TextButton({
+            confirmButton = { DesktopButton({
                 controller.edit { it.copy(presets = it.presets.filterNot { preset -> preset.id == theme.id },
                     presetId = if (it.presetId == theme.id) "default" else it.presetId) }
                 deleting = null
-            }) { Text(tr(russian, "Удалить", "Delete")) } },
-            dismissButton = { TextButton({ deleting = null }) { Text(tr(russian, "Отмена", "Cancel")) } })
+            }, guarded = true) { Text(tr(russian, "Удалить", "Delete")) } },
+            dismissButton = { DesktopButton({ deleting = null }) { Text(tr(russian, "Отмена", "Cancel")) } })
     }
 }
 

@@ -62,19 +62,23 @@ internal fun validateCimResponse(json: String, pid: Long, expectedPath: String):
 }
 
 /** The script emits one UTF-8 JSON object and never emits the full command line. */
-internal fun steamCimScript(pid: Long, port: Int): String = """
+// Connection checks require an exact switch. For recovery, even an unfamiliar
+// debugging switch must veto a restart, never authorize a connection.
+internal fun steamCimScript(pid: Long, port: Int?, measure: Boolean = false): String = """
     ${'$'}ErrorActionPreference = 'Stop'
     ${'$'}ProgressPreference = 'SilentlyContinue'
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new(${'$'}false)
     try {
+        ${if (measure) "\$cimTimer = [Diagnostics.Stopwatch]::StartNew()" else ""}
         ${'$'}p = Get-CimInstance Win32_Process -Filter 'ProcessId=$pid' -ErrorAction Stop
+        ${if (measure) "[Console]::Write([string]\$cimTimer.ElapsedMilliseconds + '|')" else ""}
         if (${'$'}null -eq ${'$'}p) {
             [Console]::WriteLine('{"Error":"not_found"}')
             exit 0
         }
         ${'$'}line = [string]${'$'}p.CommandLine
         ${'$'}known = -not [string]::IsNullOrWhiteSpace(${'$'}line)
-        ${'$'}flag = ${'$'}known -and (${'$'}line -match '${debugPortPattern(port)}')
+        ${'$'}flag = ${'$'}known -and (${'$'}line -match '${port?.let(::debugPortPattern) ?: "remote-debugging-"}')
         ${'$'}pathBytes = [Text.Encoding]::Unicode.GetBytes([string]${'$'}p.ExecutablePath)
         ${'$'}result = [pscustomobject]@{
             ProcessId = [long]${'$'}p.ProcessId
@@ -117,17 +121,75 @@ private class CapturedPipe {
     }
 }
 
-/** Internal transport is also exercised by a JVM test with a synthetic Get-CimInstance. */
-internal fun runSteamPowerShell(script: String): Pair<CimFlagResult, String?> {
-    val started = System.nanoTime()
-    fun elapsed() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+private fun startSteamPowerShell(script: String): Process {
     val executable = Path.of(System.getenv("WINDIR") ?: "C:\\Windows", "System32", "WindowsPowerShell",
         "v1.0", "powershell.exe")
-    if (!Files.isRegularFile(executable)) return CimFlagResult("powershell_unavailable") to null
+    if (!Files.isRegularFile(executable)) throw java.nio.file.NoSuchFileException("powershell")
     val encoded = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_16LE))
+    // A JVM started from pwsh can pass incompatible PowerShell 7 modules to
+    // Windows PowerShell 5.1. Use only its own inbox modules for our fixed
+    // scripts, without modifying the parent process or the user's environment.
+    return ProcessBuilder(executable.toString(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+        "-EncodedCommand", encoded).apply {
+            environment()["PSModulePath"] = executable.parent.resolve("Modules").toString()
+        }.start()
+}
+
+/**
+ * One waiting verifier, not a command channel. Only a fixed start token crosses stdin.
+ * The script is bound at creation and cannot inspect a file or process until released.
+ * Closing stdin on cancellation, JVM exit or expiry discards the unused preparation.
+ */
+internal class PreparedSteamCheck private constructor(private val script: String, private val process: Process) :
+    AutoCloseable {
+    private val created = System.nanoTime()
+    private val pending = java.util.concurrent.atomic.AtomicBoolean(true)
+
+    companion object {
+        fun prepare(script: String): PreparedSteamCheck? = runCatching {
+            val gated = "if ([Console]::ReadLine() -cne 'verify') { exit 1 }\n" + script
+            PreparedSteamCheck(script, startSteamPowerShell(gated)).also { check ->
+                java.util.concurrent.CompletableFuture.delayedExecutor(8, TimeUnit.SECONDS).execute { check.close() }
+            }
+        }.onFailure { recoveryTrace?.event("powershell_prepare", "cold_fallback", "UNKNOWN") }.getOrNull()
+    }
+
+    fun release(expected: String): Process? {
+        if (expected != script || !process.isAlive) {
+            close()
+            return null
+        }
+        if (!pending.compareAndSet(true, false)) return null
+        return try {
+            process.outputStream.use { it.write("verify\n".toByteArray(Charsets.US_ASCII)) }
+            recoveryTrace?.event("powershell_prepare", "released", "PASS",
+                "overlapMs" to (System.nanoTime() - created) / 1_000_000)
+            process
+        } catch (failure: Exception) {
+            process.destroy()
+            throw failure
+        }
+    }
+
+    override fun close() {
+        if (pending.compareAndSet(true, false)) {
+            runCatching { process.outputStream.close() }
+            runCatching { process.destroy() }
+            recoveryTrace?.event("powershell_prepare", "discarded", "SKIPPED")
+        }
+    }
+}
+
+/** Internal transport is also exercised by a JVM test with a synthetic Get-CimInstance. */
+internal fun runSteamPowerShell(script: String, prepared: PreparedSteamCheck? = null): Pair<CimFlagResult, String?> {
+    val started = System.nanoTime()
+    fun elapsed() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
     val process = try {
-        ProcessBuilder(executable.toString(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-            "-EncodedCommand", encoded).start()
+        prepared?.release(script) ?: startSteamPowerShell(script).also {
+            recoveryTrace?.event("powershell", "cold_start")
+        }
+    } catch (_: java.nio.file.NoSuchFileException) {
+        return CimFlagResult("powershell_unavailable") to null
     } catch (_: Exception) { return CimFlagResult("launch_failed", durationMs = elapsed()) to null }
     process.outputStream.close()
     val out = CapturedPipe()
@@ -162,8 +224,62 @@ internal fun runSteamPowerShell(script: String): Pair<CimFlagResult, String?> {
     return metadata to decoded
 }
 
-internal fun checkSteamCimArguments(pid: Long, port: Int, expectedPath: String): CimFlagResult {
-    if (pid !in 1..Int.MAX_VALUE.toLong() || port !in 1..65535) return CimFlagResult("invalid_request")
+internal fun checkSteamCimArguments(pid: Long, port: Int, expectedPath: String): CimFlagResult =
+    queryHelperFlag(pid, port, expectedPath)
+
+// Prefix the existing, bounded CIM response with the two signer flags and elapsed
+// time. A failed signature never permits a command-line query. No raw arguments
+// leave PowerShell. All fields are checked again by the ordinary CIM validator.
+internal fun steamIdentityScript(client: Path, helper: ProcessImage, port: Int?): String {
+    val dollar = '$'
+    return "${dollar}clock = [Diagnostics.Stopwatch]::StartNew()\n" +
+        steamSignatureScript(listOf(client, helper.file), stopOnRejection = true) +
+        "\n[Console]::Write('|' + ${dollar}clock.ElapsedMilliseconds + '|')\n" +
+        steamCimScript(helper.pid, port, measure = true)
+}
+
+internal fun verifySteamIdentityBatch(client: Path, helper: ProcessImage, port: Int?,
+    prepared: PreparedSteamCheck? = null,
+    transport: (String, PreparedSteamCheck?) -> Pair<CimFlagResult, String?> = ::runSteamPowerShell): CimFlagResult? {
+    if (helper.pid !in 1..Int.MAX_VALUE.toLong() || (port != null && port !in 1..65535)) return null
+    val (meta, output) = timedSteamCheck("signature_cim_batch") {
+        transport(steamIdentityScript(client, helper, port), prepared)
+    }
+    val parts = output?.split('|', limit = 4)
+    val flags = parts?.firstOrNull()
+    if (meta.state != "transport_ok") {
+        recoveryTrace?.event("batch_transport", meta.state, "UNKNOWN", "durationMs" to meta.durationMs)
+        return null
+    }
+    val signatureMs = parts?.getOrNull(1)?.toLongOrNull() ?: -1L
+    val signed = parts != null && parts.size >= 3 && flags == "11" && signatureMs >= 0
+    listOf("client_signature", "browser_signature").forEachIndexed { index, category ->
+        val flag = flags?.getOrNull(index)
+        val result = when {
+            signed || (flag == '1' && flags == "10") -> "PASS"
+            flag == '0' -> "FAIL"
+            else -> "UNKNOWN"
+        }
+        recoveryTrace?.event(category, when (result) {
+            "PASS" -> "valve"
+            "FAIL" -> "signer_unconfirmed"
+            else -> "signature_unavailable"
+        }, result, "batchMs" to signatureMs)
+    }
+    if (!signed) return null
+    val queryMs = if (parts.size == 4) parts[2].toLongOrNull()?.takeIf { it >= 0 } ?: return null else -1L
+    val evidence = validateCimResponse(parts.last(), helper.pid, helper.file.toString())
+    // On CIM exceptions the script emits the error object without a duration.
+    if (queryMs < 0 && evidence.flagPresent != null) return null
+    recoveryTrace?.event("batch_timing", "signature_then_cim", "PASS",
+        "durationMs" to meta.durationMs, "signatureMs" to signatureMs, "cimMs" to queryMs)
+    return evidence.copy(
+        durationMs = queryMs, exitCode = meta.exitCode,
+        stdoutBytes = meta.stdoutBytes, stderrBytes = meta.stderrBytes)
+}
+
+private fun queryHelperFlag(pid: Long, port: Int?, expectedPath: String): CimFlagResult {
+    if (pid !in 1..Int.MAX_VALUE.toLong() || (port != null && port !in 1..65535)) return CimFlagResult("invalid_request")
     val (transport, output) = runSteamPowerShell(steamCimScript(pid, port))
     if (output == null) return transport
     return validateCimResponse(output, pid, expectedPath).copy(

@@ -112,7 +112,7 @@ internal class DesktopController(
     private val generation = AtomicLong()
     private val lastAttempt = ConcurrentHashMap<String, Long>()
     private val mutableSettings = MutableStateFlow(storage.read("settings.json")?.let(SettingsCodec::decode)
-        ?: if (SteamBuild.experimental || SteamBuild.integratedTest) UserSettings(selected = listOf("USD", "EUR", "RUB", "KZT")) else UserSettings())
+        ?: UserSettings())
     val settings = mutableSettings.asStateFlow()
     private val mutableInput = MutableStateFlow(InputState(settings.value.active,
         Conversion.visibleInput(settings.value.amount), true, true,

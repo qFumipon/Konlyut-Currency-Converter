@@ -1,23 +1,25 @@
 param(
     [Parameter(Mandatory)] [string]$Iscc,
-    [string]$JdkHome = $env:JAVA_HOME
+    [string]$JdkHome = $env:JAVA_HOME,
+    [string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $Iscc = (Resolve-Path -LiteralPath $Iscc).Path
 if (-not $JdkHome) { throw 'Set JAVA_HOME to the release JDK.' }
 $env:JAVA_HOME = $JdkHome
-$version = (ConvertFrom-StringData (Get-Content -Raw -LiteralPath (Join-Path $root 'gradle.properties')))['konlyut.productVersion']
+$version = (Get-Content -Raw -LiteralPath (Join-Path $root 'desktopApp/version.txt')).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
 
 Push-Location $root
 try {
-    & .\gradlew.bat :desktopApp:packageUberJarForCurrentOS :desktopApp:windowsRuntimeLicenses --offline --no-daemon --console=plain
+    & .\gradlew.bat :desktopApp:packageUberJarForCurrentOS :desktopApp:windowsRuntimeLicenses --offline --configure-on-demand --no-daemon --console=plain
     if ($LASTEXITCODE -ne 0) { throw 'Windows release compilation failed.' }
     $stage = New-Item -ItemType Directory -Path (Join-Path $root ('desktopApp/build/windows-release/' + [Guid]::NewGuid()))
     $payload = Join-Path $stage.FullName 'Installer'
     $portable = Join-Path $stage.FullName 'Portable'
-    $output = New-Item -ItemType Directory -Force -Path (Join-Path $root "Release/$version")
+    if (!$OutputDirectory) { $OutputDirectory = Join-Path $root "Release/$version" }
+    $output = New-Item -ItemType Directory -Force -Path $OutputDirectory
     $jlinkArgs = @('--module-path', (Join-Path $JdkHome 'jmods'), '--add-modules',
         'java.desktop,java.net.http,java.logging,java.naming,java.prefs,java.xml,jdk.crypto.ec',
         '--output', $payload, '--strip-debug', '--no-header-files', '--no-man-pages')
@@ -40,14 +42,14 @@ try {
     $uiClient = Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET/assembly/GAC_MSIL/UIAutomationClient') -Recurse -Filter UIAutomationClient.dll -File | Select-Object -First 1
     $uiTypes = Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET/assembly/GAC_MSIL/UIAutomationTypes') -Recurse -Filter UIAutomationTypes.dll -File | Select-Object -First 1
     if (-not $uiClient -or -not $uiTypes) { throw 'Windows UI Automation assemblies are unavailable.' }
+    . (Join-Path $PSScriptRoot 'windows-version.ps1')
+    $metadata = New-KonlyutVersionSource $root
     $selectionArgs = @('/nologo', '/target:winexe', "/out:$(Join-Path $app.FullName 'KonlyutSelection.exe')",
         '/reference:System.Windows.Forms.dll', '/reference:System.Core.dll',
-        "/reference:$($uiClient.FullName)", "/reference:$($uiTypes.FullName)", (Join-Path $root 'desktopApp\launcher\KonlyutSelection.cs'))
+        "/reference:$($uiClient.FullName)", "/reference:$($uiTypes.FullName)", $metadata, (Join-Path $root 'desktopApp\launcher\KonlyutSelection.cs'))
     & $csc @selectionArgs
     if ($LASTEXITCODE -ne 0) { throw 'Selection helper compilation failed.' }
     Copy-Item -LiteralPath $payload -Destination $portable -Recurse
-    . (Join-Path $PSScriptRoot 'windows-version.ps1')
-    $metadata = New-KonlyutVersionSource $root
     $launcherArgs = @('/nologo', '/target:winexe', '/platform:x64', '/reference:System.Windows.Forms.dll',
         ('/win32icon:' + (Join-Path $root 'desktopApp\launcher\Konlyut.ico')),
         (Join-Path $root 'desktopApp\launcher\KonlyutLauncher.cs'),
@@ -66,5 +68,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }
     Move-Item -LiteralPath (Join-Path $stage.FullName "Konlyut-Windows-v$version.exe") -Destination $output.FullName -Force
     Write-Output "STAGING=$($stage.FullName)"
-    & (Join-Path $PSScriptRoot 'update-release-checksums.ps1')
+    Get-ChildItem -LiteralPath $output.FullName -File -Filter "Konlyut-*-v$version.*" |
+        Sort-Object Name | ForEach-Object {
+            (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() + "  " + $_.Name
+        } | Set-Content -Encoding ascii -LiteralPath (Join-Path $output.FullName 'SHA256SUMS.txt')
 } finally { Pop-Location }

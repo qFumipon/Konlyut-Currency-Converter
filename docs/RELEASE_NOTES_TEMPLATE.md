@@ -1,9 +1,25 @@
 # Konlyut vVERSION
 
-## English
+Use the following English text on GitHub Releases. Replace VERSION with the release version, including in the tag link.
 
-Summarize changes relative to the preceding public release. Name the relevant distributables and requirements. State whether the Windows executables are signed and disclose the Steam debugging risk if included.
+---
 
-## Русский
+[Описание релиза на русском языке](https://github.com/qFumipon/Konlyut-Currency-Converter/blob/vVERSION/docs/releases/vVERSION-RU.md)
 
-Перечислите изменения относительно предыдущей публичной версии. Укажите назначение файлов и системные требования. Уточните статус подписи Windows и опишите риск режима отладки Steam, если интеграция включена в поставку.
+## What's new
+
+Summarize changes since the last public version and identify the platforms included.
+
+## ⚠️ Steam integration
+
+For Windows, explain debugging mode, the risk of local access, and how to end the session.
+
+## Downloads
+
+List exact asset names, requirements, bundled Java and signature status where applicable.
+
+---
+
+Save the Russian notes in `docs/releases/vVERSION-RU.md`. Use the same sections and include a link back to the release.
+
+[Перейти на страницу релиза и скачать Konlyut](https://github.com/qFumipon/Konlyut-Currency-Converter/releases/tag/vVERSION)

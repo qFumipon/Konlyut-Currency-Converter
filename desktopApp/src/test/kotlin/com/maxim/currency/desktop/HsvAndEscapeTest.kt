@@ -34,8 +34,8 @@ class HsvAndEscapeTest {
         assertEquals(EscapeAction.NONE, escapeAction(Screen.HOME, false, false, false))
         assertEquals(EscapeAction.BACK_HOME, escapeAction(Screen.SETTINGS, false, false, false))
         assertEquals(EscapeAction.BACK_TO_SETTINGS, escapeAction(Screen.CURRENCIES, false, false, false))
-        assertEquals(EscapeAction.BACK_TO_SETTINGS, escapeAction(Screen.APPEARANCE, false, false, false))
-        assertEquals(EscapeAction.EDITOR_BACK, escapeAction(Screen.APPEARANCE, false, false, true))
+        assertEquals(EscapeAction.BACK_TO_SETTINGS, escapeAction(Screen.RATES, false, false, false))
+        assertEquals(EscapeAction.EDITOR_BACK, escapeAction(Screen.SETTINGS, false, false, true))
         assertEquals(EscapeAction.DISMISS_DIALOG, escapeAction(Screen.SETTINGS, false, true, false))
         assertEquals(EscapeAction.CANCEL_SHORTCUT, escapeAction(Screen.TEXT_CONVERSION, true, true, false))
     }

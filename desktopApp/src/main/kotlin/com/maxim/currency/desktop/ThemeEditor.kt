@@ -76,11 +76,9 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
     onName: (String) -> Unit, onDark: (Boolean) -> Unit, onPreset: (ThemePreset) -> Unit,
     onCancel: () -> Unit, onEscapeHandler: ((() -> Unit)?) -> Unit, onSave: () -> Unit) {
     var expanded by remember(preset.id) { mutableStateOf(emptySet<Int>()) }
-    val panelSmoke = System.getenv("KONLYUT_TEST_SECOND_MONITOR") == "1" &&
-        System.getenv("KONLYUT_TEST_COLOR_PANEL") == "1"
-    var selected by remember(preset.id) { mutableStateOf(if (panelSmoke) ColorRole.BUTTON else null) }
+    var selected by remember(preset.id) { mutableStateOf<ColorRole?>(null) }
     var colorBeforeEdit by remember(preset.id) {
-        mutableStateOf(if (panelSmoke) preset.hex(ColorRole.BUTTON, dark) else "")
+        mutableStateOf("")
     }
     val undo = remember(preset.id) { mutableStateListOf<ThemePreset>() }
     val redo = remember(preset.id) { mutableStateListOf<ThemePreset>() }
@@ -114,22 +112,22 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
             else -> false
         }
     }) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(t(russian, "Редактор темы", "Theme editor"), Modifier.weight(1f),
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(t(russian, "Редактор темы", "Theme editor"), Modifier.weight(1f).widthIn(min = 105.dp),
                 style = MaterialTheme.typography.titleMedium)
-            TextButton({ change(preset.copy(light = preset.baseLight, dark = preset.baseDark)) }) {
+            DesktopButton({ change(preset.copy(light = preset.baseLight, dark = preset.baseDark)) }) {
                 Text(t(russian, "Сбросить цвета", "Reset colors")) }
-            TextButton(::undoAction, enabled = undo.isNotEmpty()) { Text("↶") }
-            TextButton(::redoAction, enabled = redo.isNotEmpty()) { Text("↷") }
-            TextButton(onCancel) { Text(t(russian, "Отмена", "Cancel")) }
-            Button(onSave, enabled = name.isNotBlank() && name.length <= 50) {
+            DesktopButton(::undoAction, enabled = undo.isNotEmpty()) { Text("↶") }
+            DesktopButton(::redoAction, enabled = redo.isNotEmpty()) { Text("↷") }
+            DesktopButton(onCancel) { Text(t(russian, "Отмена", "Cancel")) }
+            DesktopButton(onSave, primary = true, enabled = name.isNotBlank() && name.length <= 50) {
                 Text(t(russian, "Сохранить", "Save")) }
         }
         OutlinedTextField(name, { onName(it.take(50)) }, Modifier.fillMaxWidth(),
             label = { Text(t(russian, "Название темы", "Theme name")) }, singleLine = true)
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("system" to t(russian, "Системная", "System"),
                 "light" to t(russian, "Светлая", "Light"),
                 "dark" to t(russian, "Тёмная", "Dark")).forEach { (mode, label) ->
@@ -185,14 +183,14 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
     modifier: Modifier) {
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row {
-            TextButton({ onExpanded(colorGroups.indices.toSet()) }) {
+            DesktopButton({ onExpanded(colorGroups.indices.toSet()) }) {
                 Text(t(russian, "Развернуть все", "Expand all")) }
-            TextButton({ onExpanded(emptySet()) }) {
+            DesktopButton({ onExpanded(emptySet()) }) {
                 Text(t(russian, "Свернуть все", "Collapse all")) }
         }
         colorGroups.forEachIndexed { index, group ->
             Surface(onClick = { onExpanded(if (index in expanded) expanded - index else expanded + index) },
-                shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surface) {
+                shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surface) {
                 Row(Modifier.fillMaxWidth().padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(group.icon, null, Modifier.size(16.dp))
                     Text(if (russian) group.ru else group.en, Modifier.weight(1f).padding(start = 9.dp),
@@ -201,7 +199,7 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
                 }
             }
             if (index in expanded) group.roles.forEach { role ->
-                Surface(onClick = { onColor(role) }, shape = RoundedCornerShape(9.dp),
+                Surface(onClick = { onColor(role) }, shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface) {
                     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(25.dp).background(color(preset.hex(role, dark)), RoundedCornerShape(5.dp))
@@ -220,8 +218,8 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
 @Composable private fun ThemeLivePreview(preset: ThemePreset, dark: Boolean, russian: Boolean,
     modifier: Modifier) {
     fun c(role: ColorRole) = color(preset.hex(role, dark))
-    Column(modifier.background(c(ColorRole.MAIN), RoundedCornerShape(14.dp))
-        .border(1.dp, c(ColorRole.BORDER), RoundedCornerShape(14.dp)).padding(12.dp),
+    Column(modifier.background(c(ColorRole.MAIN), RoundedCornerShape(6.dp))
+        .border(1.dp, c(ColorRole.BORDER), RoundedCornerShape(6.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(t(russian, "Предпросмотр в реальном времени", "Live preview"),
             color = c(ColorRole.MUTED), style = MaterialTheme.typography.bodySmall)
@@ -243,7 +241,7 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
             val active = index == 0
             val textColor = c(if (active) ColorRole.SELECTED_TEXT else ColorRole.TEXT)
             Row(Modifier.fillMaxWidth().background(c(if (active) ColorRole.SELECTED else ColorRole.ROW),
-                RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 7.dp),
+                RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 FlagIcon(CurrencyInfo(code, code, code, country), 18.dp)
                 Text(code, Modifier.weight(1f).padding(start = 7.dp), color = textColor,
@@ -252,11 +250,11 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.background(c(ColorRole.BUTTON), RoundedCornerShape(9.dp)).padding(8.dp)) {
+            Box(Modifier.background(c(ColorRole.BUTTON), RoundedCornerShape(6.dp)).padding(8.dp)) {
                 Text(t(russian, "Кнопка", "Button"), color = c(ColorRole.ON_BUTTON))
             }
-            Box(Modifier.background(c(ColorRole.INPUT), RoundedCornerShape(9.dp))
-                .border(1.dp, c(ColorRole.BORDER), RoundedCornerShape(9.dp)).padding(8.dp)) {
+            Box(Modifier.background(c(ColorRole.INPUT), RoundedCornerShape(6.dp))
+                .border(1.dp, c(ColorRole.BORDER), RoundedCornerShape(6.dp)).padding(8.dp)) {
                 Text(t(russian, "Поле", "Input"), color = c(ColorRole.INPUT_TEXT))
             }
         }
@@ -296,16 +294,12 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
         preview(hex)
     }
     val currentHue by rememberUpdatedState(hsv.hue)
-    LaunchedEffect(role, initial) {
-        if (System.getenv("KONLYUT_TEST_SECOND_MONITOR") == "1" &&
-            System.getenv("KONLYUT_TEST_COLOR_PREVIEW") == "1") update("A02762")
-    }
     Column(modifier.verticalScroll(rememberScrollState()).padding(end = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (russian) role.ru else role.en, Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium)
-                    TextButton(dismiss) { Text(t(russian, "К группам", "Back to groups")) }
+                    DesktopButton(dismiss) { Text(t(russian, "К группам", "Back to groups")) }
                 }
                 Text(t(russian, "Насыщенность и яркость", "Saturation and brightness"))
                 Canvas(Modifier.fillMaxWidth().height(135.dp)
@@ -336,7 +330,7 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
                 Slider(hsv.hue, { updateHsv(it, hsv.saturation, hsv.value) }, valueRange = 0f..1f,
                     modifier = Modifier.background(Brush.horizontalGradient(listOf(Color.Red,
                         Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)),
-                        RoundedCornerShape(12.dp)))
+                        RoundedCornerShape(6.dp)))
                 OutlinedTextField(hex, { update(it.removePrefix("#").uppercase().take(6)) },
                     label = { Text("HEX") }, prefix = { Text("#") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -355,9 +349,9 @@ internal fun paletteCoordinates(point: Offset, width: Int, height: Int): Pair<Fl
                 else Text(t(russian, "Некорректный цвет", "Invalid color"),
                     color = MaterialTheme.colorScheme.error)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton({ update(base) }) { Text(t(russian, "Сброс", "Reset")) }
-                    TextButton(dismiss) { Text(t(russian, "Отмена", "Cancel")) }
-                    TextButton({ apply(hex) }, enabled = hex.matches(Regex("[0-9A-F]{6}"))) {
+                    DesktopButton({ update(base) }) { Text(t(russian, "Сброс", "Reset")) }
+                    DesktopButton(dismiss) { Text(t(russian, "Отмена", "Cancel")) }
+                    DesktopButton({ apply(hex) }, enabled = hex.matches(Regex("[0-9A-F]{6}"))) {
                         Text(t(russian, "Применить", "Apply")) }
                 }
     }

@@ -1,8 +1,8 @@
 (() => {
   const marker = '[data-konlyut-price-v1="1"]';
-  const scriptBuild = '4.10.1';
-  const slot = Symbol.for('konlyut.store.prices.v4.10.1');
-  const legacySlots = ['4.1','4.2','4.3','4.4','4.5','4.6','4.7','4.8','4.9','4.10'].map(v=>Symbol.for('konlyut.store.prices.v'+v));
+  const scriptBuild = '4.18';
+  const slot = Symbol.for('konlyut.store.prices.v4.18');
+  const legacySlots = ['4.1','4.2','4.3','4.4','4.5','4.6','4.7','4.8','4.9','4.10','4.10.1','4.11','4.12','4.13','4.14','4.15','4.16','4.17'].map(v=>Symbol.for('konlyut.store.prices.v'+v));
   const route = /^(?:\/|\/(?:app|sub|bundle|dlc)\/[1-9]\d*(?:\/[\w%-]+)?\/?|\/wishlist(?:\/(?:id\/[A-Za-z0-9_-]+|profiles\/[0-9]+))?\/?|\/(?:search|specials|explore|recommended|charts|genre|category|tags|sale)(?:\/[\w%-]+){0,3}\/?)$/i;
   const allowed = () => window === window.top && !/%(?:2[ef]|5c|25|0[0-9a-f])/i.test(location.pathname) && location.origin === 'https://store.steampowered.com' && route.test(location.pathname);
   const scopes = '.game_area_purchase_game,#dlc_purchase_action,#game_area_purchase,.search_result_row,.sale_capsule,.store_capsule,.tab_row_item,.tab_item,.cluster_capsule,.dailydeal,.recommendation,.home_area_spotlight,.game_area_dlc_row,.bundle_package_item,.store_horizontal_autoslider,.capsule,.main_capsule,.store_main_capsule,.StoreSalePriceWidgetContainer,#search_resultsRows,.wishlist_row';
@@ -98,6 +98,14 @@
     .search_discount_and_price .discount_block:not(.no_discount):has(${marker}) {
       height: auto; min-height: 32px;
     }
+    /* Center the original text within stretched badges. Steam reserves the
+       top of a two-rate bundle badge for its separate base discount. */
+    body:not(.v7) .discount_block:is(.search_discount_block, .discount_block_inline,
+        .discount_block_large, .wishlist_row .discount_block, .game_purchase_discount:has(> .bundle_base_discount)):not(.tab_item_discount)
+        > .discount_pct:has(+ .discount_prices > [data-konlyut-price-host] > ${marker}) {
+      align-content: center;
+      text-align: center;
+    }
     .tab_item_price:has(${marker}),.tab_item_purchase:has(${marker}),.tab_item_capsule_purchase:has(${marker}) {
       height: auto !important; min-width: 0;
     }
@@ -136,12 +144,20 @@
     const css = getComputedStyle(el);
     return css.display !== 'none' && css.visibility === 'visible' && css.contentVisibility !== 'hidden' && +css.opacity > 0;
   }
+  // The DLC browser marks the entire recommendation as a button. Accept only
+  // the two amount fields inside its product link, never other controls or text.
+  function dlcAmount(el) {
+    return pageKind()==='dlc' && el.closest('#RecommendationsRows .recommendation a.store_capsule.price_inline[data-ds-appid] '+
+      '.discount_block .discount_prices > :is(.discount_final_price,.discount_original_price)');
+  }
   function outsidePriceControl(el) {
     // Steam also uses role=button on clickable product cards. Only the
     // rendered price lane of those cards is relevant here.
     if (el.closest(saleWidget)) return false;
-    return !!(el.closest(modal) || (el.closest('[role="button"]') &&
-      !el.closest(singlePrice) && !el.matches(selected)));
+    if (el.closest(modal)) return true;
+    const control=el.closest('[role="button"]');
+    if (!control || el.closest(singlePrice) || el.matches(selected)) return false;
+    return !control.matches('#RecommendationsRows .recommendation') || !dlcAmount(el);
   }
 
   function text(el) {
@@ -217,10 +233,11 @@
     return distinct.length===1 ? distinct[0] : null;
   }
 
-  function visibility(el, cache) {
+  const offscreen=rect=>rect.width && rect.height &&
+    (rect.right<=0 || rect.left>=innerWidth || rect.bottom<=0 || rect.top>=innerHeight);
+  function visibility(el, cache, full=false) {
     const rect=box(el);
-    if (rect.width && rect.height && (rect.right<=0 || rect.left>=innerWidth || rect.bottom<=0 || rect.top>=innerHeight))
-      return 'offscreen';
+    if (!full && offscreen(rect)) return 'offscreen';
     let minX=rect.left,maxX=rect.right,minY=rect.top,maxY=rect.bottom;
     for (let p=el; p && p!==document.documentElement; p=p.parentElement) {
       let state=cache.get(p);
@@ -228,10 +245,11 @@
         const css=getComputedStyle(p);
         // Steam's drawn price can be aria-hidden because an adjacent
         // live label provides the same price to a screen reader.
-        state={inactive:p.matches('[inert]') ||
+        const clip=full ? /^(hidden|clip)$/ : /^(hidden|clip|auto|scroll)$/;
+        state={inactive:p.matches('[inert]') || (full && p.matches('[hidden],template,noscript')) ||
           (p.matches('[aria-hidden="true"]') && !p.matches(known+',.discount_prices,.discount_block')),
           hidden:css.display==='none' || css.visibility!=='visible' || css.contentVisibility==='hidden' || +css.opacity===0,
-          x:/^(hidden|clip|auto|scroll)$/.test(css.overflowX),y:/^(hidden|clip|auto|scroll)$/.test(css.overflowY)};
+          x:clip.test(css.overflowX),y:clip.test(css.overflowY)};
         if (state.x || state.y) state.rect=box(p);
         cache.set(p,state);
       }
@@ -243,7 +261,7 @@
       if (maxX<=minX || maxY<=minY) return 'clipped';
     }
     if (!rect.width || !rect.height) return 'hidden';
-    return maxX>0 && minX<innerWidth && maxY>0 && minY<innerHeight ? 'visible' : 'offscreen';
+    return full || maxX>0 && minX<innerWidth && maxY>0 && minY<innerHeight ? 'visible' : 'offscreen';
   }
 
   function indexTree(s, root) {
@@ -329,11 +347,11 @@
     s.reindex.clear();
     const visibilityStyles=new WeakMap(), visibilityResults=new WeakMap(), offers=new Set();
     function visibleState(el) {
-      if (!visibilityResults.has(el)) visibilityResults.set(el,visibility(el,visibilityStyles));
+      if (!visibilityResults.has(el)) visibilityResults.set(el,visibility(el,visibilityStyles,s.full));
       return visibilityResults.get(el);
     }
     function candidate(el, fast, scope, priceRegion=true) {
-      if (matches.size>=200 || matches.has(el) || !safeHost.test(el.tagName)) return;
+      if ((!s.full && matches.size>=200) || matches.has(el) || !safeHost.test(el.tagName)) return;
       if (el.closest(excluded)) { if (fast) skips.excluded++; return; }
       if (!scope) { if (fast) skips.outsideArea++; return; }
       offers.add(scope);
@@ -354,8 +372,23 @@
       matches.set(el,{value,previous:false,fallback:!fast});
       for (let p=el.parentElement; p; p=p.parentElement) parentsOfMatches.add(p);
     }
+    // Visible mode keeps its index. Full mode drains a deduplicated work queue.
+    // Limit discovery separately from the CDP payload (one seed may contain many prices).
+    let visited=0;
     for (const el of s.index) {
+      if (s.full) {
+        if (visited++>=96) break;
+        s.index.delete(el);
+        if (el.isConnected && el.matches(tracked)) s.anchors.add(el);
+      }
       if (!el.isConnected || !el.matches(tracked)) { s.index.delete(el); continue; }
+      // Avoid walking the ancestors of every off-screen price on scroll.
+      // Product metadata/links may refer to a different frame, so keep those.
+      if (!s.full && el.matches(regions+','+singlePrice) && offscreen(box(el))) {
+        scan.seedOffscreen++;
+        if (el.matches(known+','+selected)) skips.offscreen++;
+        continue;
+      }
       if (el.matches(known+','+selected)) {
         scan.known++;
         candidate(el,true,offer(el,true));
@@ -364,7 +397,7 @@
       else if (el.matches(product)) productSeeds.push([el,false]);
       else if (productKey(el)) productSeeds.push([productFrame(el),false]);
     }
-    scan.indexed=s.index.size;
+    scan.indexed=s.full ? Math.min(96,visited) : s.index.size;
     scan.regions=seeds.length+productSeeds.length;
     const explored=new Set();
     function hasMatchedParent(el) {
@@ -374,7 +407,7 @@
     // Price regions come first. Product links and offer metadata also support
     // unfamiliar price markup within a bounded subtree.
     for (const [region,priceRegion] of [...seeds,...productSeeds]) {
-      if (matches.size>=200) break;
+      if (!s.full && matches.size>=200) break;
       scan.fallbackRan=true;
       if (region.closest(excluded)) { scan.seedExcluded++; continue; }
       const scope=offer(region,priceRegion) || (!priceRegion && singleProduct(region) ? region : null);
@@ -383,7 +416,7 @@
       const state=visibleState(region);
       if (state!=='visible') { scan['seed'+state[0].toUpperCase()+state.slice(1)]++; continue; }
       const queue=[region];
-      for (let i=0; i<queue.length && matches.size<200; i++) {
+      for (let i=0; i<queue.length && (s.full || matches.size<200); i++) {
         const el=queue[i];
         if (explored.has(el) || hasMatchedParent(el) || el.closest(excluded) ||
             outsidePriceControl(el) || el.matches('h1,h2,h3,h4,h5,h6,aside,form,video,img,svg') ||
@@ -408,12 +441,14 @@
   }
 
   function removeNote(s,el) {
-    const note=s.notes.get(el), host=note?.parentElement;
+    const note=s.notes.get(el), host=s.hosts.get(el) || note?.parentElement;
+    s.hosts.delete(el);
     note?.remove();
     s.notes.delete(el);
     if (!host?.querySelector(':scope > '+marker)) host?.removeAttribute('data-konlyut-price-host');
   }
   function removeOwned() {
+    document.querySelectorAll('[data-konlyut-design]').forEach(n=>n.removeAttribute('data-konlyut-design')); // v4.13
     document.querySelectorAll(marker+','+styleSelector).forEach(n=>n.remove());
     document.querySelectorAll('[data-konlyut-price-host]').forEach(n=>n.removeAttribute('data-konlyut-price-host'));
   }
@@ -421,6 +456,12 @@
     if (!s || window[slot]!==s) return;
     delete window[slot];
     s.observer.disconnect();
+    clearTimeout(s.expiry);
+    s.queue?.clear();
+    s.anchors?.clear();
+    s.index.clear();
+    s.reindex.clear();
+    s.nodes.clear();
     s.abort.abort();
     s.wake?.();
     s.notes.forEach((_,el)=>removeNote(s,el));
@@ -433,21 +474,23 @@
       if (!old || !(old.observer instanceof MutationObserver) || !(old.abort instanceof AbortController)) continue;
       delete window[key];
       old.observer.disconnect();
+      old.resize?.disconnect();
+      clearTimeout(old.expiry);
       old.abort.abort();
       old.wake?.();
       count++;
     }
     return count;
   }
-  function session() {
+  function session(full) {
     let s=window[slot];
-    const sameDocument=s?.url===pageKey() && s.body===document.body;
+    const sameDocument=s?.url===pageKey() && s.body===document.body && s.full===full;
     const replaced=retireLegacy();
     if (sameDocument && !replaced) return s;
     const retired=replaced+(sameDocument?s.retired:0);
     clear(s);
     removeOwned();
-    s={url:pageKey(),body:document.body,doc:crypto.randomUUID(),pending:true,nodes:new Map(),notes:new Map(),
+    s={url:pageKey(),body:document.body,doc:crypto.randomUUID(),pending:true,nodes:new Map(),notes:new Map(),full,
       dirty:true,reason:'document',changedAt:performance.now(),abort:new AbortController(),retired,
       index:new Set(),reindex:new Set([document.body])};
     function dirty(reason) {
@@ -456,6 +499,7 @@
       s.dirty=true;
       s.wake?.();
     }
+    s.hosts=new WeakMap();
     function relevant(el) {
       if (!el || el.closest(excluded) || el.closest('video,canvas,svg')) return false;
       if (el.closest(modal)) return !!(el.closest(saleWidget) || el.querySelector(saleWidget));
@@ -465,6 +509,7 @@
     }
     s.observer=new MutationObserver(changes => {
       if (s.url!==pageKey() || s.body!==document.body) { dirty('document'); return; }
+      if (s.full) { fullChanges(s,changes,dirty); return; }
       const affected=new Set();
       for (const c of changes) {
         const el=c.target.nodeType===1?c.target:c.target.parentElement;
@@ -491,23 +536,201 @@
     });
     s.observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,
       attributeFilter:['class','hidden','aria-hidden','inert','style','href','itemprop','data-ds-appid','data-ds-packageid',
-        'data-ds-bundleid','data-price','data-price-final','data-currency','data-currency-code','content']});
+        'data-ds-bundleid','data-price','data-price-final','data-currency','data-currency-code','content',
+        ...(full?['data-price-role','itemtype','role']:[])]});
     const options={passive:true,capture:true,signal:s.abort.signal};
-    for (const event of ['scroll','resize','visibilitychange','pageshow','popstate','hashchange'])
-      window.addEventListener(event,()=>dirty(event),options);
+    if (full) {
+      s.queue=new Map();
+      s.anchors=new Set();
+      s.results=new WeakMap();
+      s.sources=new WeakMap();
+      s.lastSeen=performance.now();
+      // The debugger cannot send remove after an abrupt disconnect. One lease
+      // per document bounds observer lifetime without periodically scanning it.
+      function expire() {
+        if (window[slot]!==s) return;
+        const left=30000-(performance.now()-s.lastSeen);
+        if (left<=0) clear(s);
+        else s.expiry=setTimeout(expire,left);
+      }
+      s.expiry=setTimeout(expire,30000);
+      window.navigation?.addEventListener('currententrychange',()=>dirty('document'),options);
+    }
+    for (const event of full ? ['resize','pageshow','popstate','hashchange'] :
+        ['scroll','resize','visibilitychange','pageshow','popstate','hashchange'])
+      window.addEventListener(event,()=>{
+        if (full && (event==='resize' || event==='pageshow')) s.resized=true;
+        dirty(event);
+      },options);
     for (const event of ['transitionend','animationend'])
-      window.addEventListener(event,e=>{if (relevant(e.target)) dirty('slide');},options);
+      window.addEventListener(event,e=>{
+        if (relevant(e.target)) {
+          if (full) s.reindex.add(e.target);
+          dirty('slide');
+        }
+      },options);
     window.addEventListener('pagehide',()=>clear(s),options);
     window[slot]=s;
     return s;
   }
 
-  function inspect(revision,old) {
+  // Only process regions touched by the store. A newly inserted child of a
+  // long list must not turn its parent into a page-wide rescan.
+  function fullChanges(s,changes,dirty) {
+    const roots=new Set(), removed=new Set();
+    let detached=false;
+    function add(el) {
+      if (!el || !el.isConnected || el.closest('script,style,svg,video,canvas')) return;
+      const lane=el.closest('.discount_prices,'+saleWidget+',[itemtype$="/Offer"],'+singlePrice);
+      roots.add(lane || el);
+      const seed=el.closest(tracked);
+      if (seed) s.index.add(seed);
+    }
+    function notesIn(root,visit) {
+      if (root.nodeType!==1) return;
+      if (root.matches(marker)) visit(root);
+      for (const note of root.querySelectorAll(marker)) visit(note);
+    }
+    for (const change of changes) {
+      const el=change.target.nodeType===1 ? change.target : change.target.parentElement;
+      if (!el) continue;
+      const edited=el.closest(marker);
+      if (edited) {
+        const owner=s.sources.get(edited);
+        if (owner) add(owner);
+        continue;
+      }
+      if (change.type==='childList') {
+        for (const n of change.removedNodes) {
+          if (n.nodeType===1) detached=true;
+          if (n===s.style) { s.style=null; s.reindex.add(document.body); }
+          notesIn(n,note=>removed.add(note));
+        }
+        for (const n of change.addedNodes) if (n.nodeType===1) {
+          notesIn(n,note=>{ if (!s.sources.has(note)) note.remove(); });
+          if (n.matches(tracked) || n.querySelector(tracked)) add(n);
+        }
+        if (el.closest(tracked) || s.results.has(el)) add(el);
+        else if (el.matches(scopes) && !el.matches('#search_resultsRows')) add(el);
+      } else if (change.type==='characterData') {
+        if (el.closest(tracked) || s.results.has(el)) add(el);
+      } else if (el.matches('meta[itemprop="priceCurrency"]')) add(el.parentElement);
+      else if (el.matches('a') && change.attributeName==='href') add(el.parentElement);
+      else if (el.closest(tracked) || s.results.has(el) || el.querySelector(tracked+','+marker)) add(el);
+    }
+    // A dropdown or a struck-through price can have a sibling annotation.
+    // Removing the source alone leaves this annotation in the live document.
+    if (detached) for (const [el,note] of s.notes)
+      if (!el.isConnected || !note.isConnected) removed.add(note);
+    if (detached) for (const el of s.anchors)
+      if (!el.isConnected || !el.matches(tracked)) s.anchors.delete(el);
+    for (const note of removed) {
+      const el=s.sources.get(note);
+      if (!el || s.notes.get(el)!==note) continue;
+      removeNote(s,el);
+      if (el.isConnected) add(el);
+    }
+    for (const root of roots) {
+      if (!root.isConnected) continue;
+      // Coalesce nested mutations in one delivery.
+      let parent=root.parentElement;
+      while (parent && !roots.has(parent)) parent=parent.parentElement;
+      if (parent) continue;
+      s.reindex.add(root);
+      for (const source of s.nodes.values()) if (root.contains(source.el) || source.el.contains(root))
+        source.stale=true;
+      if (s.queue.size) for (const el of s.queue.keys())
+        if (!el.isConnected || root.contains(el) || el.contains(root)) s.queue.delete(el);
+      const styles=new WeakMap();
+      notesIn(root,note=>{
+        const el=s.sources.get(note);
+        if (!el) return;
+        const prior=s.results.get(el);
+        if (!el.isConnected || !offer(el,true) || !prior || (!prior.fallback && !el.matches(known+','+selected)) ||
+            priceText(el)!==prior.value ||
+            offerCurrency(el)!==prior.currency || visibility(el,styles,true)!=='visible')
+          removeNote(s,el);
+      });
+    }
+    s.observer.takeRecords();
+    if (roots.size || s.reindex.size || removed.size) dirty('mutation');
+  }
+
+  function inspectFull(s,revision,includeOld) {
+    const settings=s.revision!==revision || s.includeOld!==includeOld;
+    if (!settings && !s.pending && !s.dirty && !s.index.size && !s.queue.size && !s.reindex.size)
+      return context('unchanged',s,'unchanged');
+    const reason=s.dirty?s.reason:settings?'settings':'continuation';
+    if (settings || s.resized) {
+      s.refreshLayout=!!s.resized;
+      s.resized=false;
+      s.queue.clear();
+      if (s.revision) {
+        // Retain pending discovery and revisit indexed seeds, including hidden conversions.
+        for (const el of s.anchors) s.index.add(el);
+      } else {
+        s.anchors.clear();
+        s.reindex.clear();
+        s.index.clear();
+        s.reindex.add(document.body);
+      }
+      if (!includeOld) for (const [el,n] of s.notes)
+        if (n.dataset.konlyutPrevious==='true') removeNote(s,el);
+    } else if (s.pending) {
+      // A settings change, a new probe, or an interrupted CDP round trip may
+      // have discarded the previous response before insert acknowledged it.
+      for (const src of s.nodes.values()) if (!src.stale && src.el.isConnected) s.queue.set(src.el,src);
+    }
+    s.includeOld=includeOld;
+    s.revision=revision;
+    s.pending=true;
+    s.dirty=false;
+    s.ticket=crypto.randomUUID();
+    s.nodes.clear();
+    s.reuse=[];
+    const {matches,skips,scan}=collect(s);
+    for (const [el,entry] of matches) {
+      if (entry.uncertain || (entry.previous && !includeOld)) {
+        if (s.notes.has(el)) removeNote(s,el);
+        s.queue.delete(el);
+        s.results.set(el,{...entry,result:entry.uncertain?'uncertainRole':'previousDisabled'});
+        continue;
+      }
+      const currency=offerCurrency(el);
+      const prev=s.results.get(el), note=s.notes.get(el);
+      const same=prev?.done && prev.revision===revision && prev.value===entry.value &&
+        prev.previous===entry.previous && prev.currency===currency &&
+        (!prev.structure || prev.structure===priceStructure(el));
+      if (same && note?.isConnected && note.textContent===prev.label && !s.refreshLayout) continue;
+      if (same && !prev.label && !note) continue;
+      s.queue.set(el,{el,...entry,currency,revision,label:same ? prev.label : null});
+    }
+    const items=[];
+    for (const [el,source] of s.queue) {
+      if (s.nodes.size>=100) break;
+      s.queue.delete(el);
+      if (!el.isConnected) continue;
+      const id=String(s.nodes.size);
+      const {value,previous,fallback,currency,label}=source;
+      s.nodes.set(id,source);
+      s.results.set(el,{id,value,previous,fallback,currency,revision,result:'notConverted'});
+      if (label) s.reuse.push({id,value,previous,label});
+      else items.push({id,value,previous,fallback,currency});
+    }
+    s.observer.takeRecords();
+    return {...context('batch',s,reason),items,skips,scan,ticket:s.ticket,eventMs:Math.round(performance.now()-s.changedAt)};
+  }
+
+  function inspect(revision,old,full=false) {
     if (!allowed()) return {state:'unsupported_page'};
+    const prior=window[slot];
+    if (prior && (prior.full!==full || prior.body!==document.body || prior.url!==pageKey())) clear(prior);
+    if (full && window[slot]) window[slot].lastSeen=performance.now();
     if (!document.body || document.readyState==='loading' || document.visibilityState==='hidden')
       return context('document_waiting',null,document.visibilityState==='hidden'?'hidden':'loading');
-    const s=session(), view=layoutStamp();
+    const s=session(full), view=layoutStamp();
     const includeOld=old==='true';
+    if (full) return inspectFull(s,revision,includeOld);
     if (!s.pending && !s.dirty && s.revision===revision && s.view===view && s.includeOld===includeOld)
       return context('unchanged',s,'unchanged');
     if (!includeOld) for (const [el,note] of s.notes) if (note.dataset.konlyutPrevious==='true') removeNote(s,el);
@@ -550,14 +773,28 @@
       return {host:pair,container,after:lineAnchor,separateStrike:true};
     return {host:el,container};
   }
-  function placementState(note, host, priceContainer) {
+  // Match the individual price, since a page can contain both cards and list rows.
+  function priceStructure(el) {
+    if (el.closest('.search_result_row,.search_price,.search_discount_and_price')) return 'search';
+    if (el.closest('.wishlist_row,.bundle_package_item')) return 'column';
+    if (el.closest('.game_area_dlc_row,.game_area_dlc_price') || dlcAmount(el)) return 'dlc';
+    if (el.closest(purchase+',.game_area_purchase_game,.game_area_purchase_game_dropdown_panel')) return 'purchase';
+    if (el.closest('.tab_item,.tab_row_item')) return 'tab';
+    if (el.closest('.store_capsule,.sale_capsule,.cluster_capsule,.main_capsule,.store_main_capsule,'+
+        '.home_area_spotlight,.dailydeal,.recommendation,.capsule,.home_content.single,'+
+        cardBar+','+promotions+','+saleWidget)) return 'card';
+    return 'unknown';
+  }
+
+  function placementState(note, host, priceContainer, full=false) {
     const r=box(note);
     if (!r.width || !r.height || !rendered(note)) return 'hidden';
     for (let el=host; el && el!==document.documentElement; el=el.parentElement) {
       if (!rendered(el)) return 'hidden';
       const style=getComputedStyle(el), clip=box(el);
-      if ((style.overflowX!=='visible' && (r.left<clip.left-1 || r.right>clip.right+1)) ||
-          (style.overflowY!=='visible' && (r.top<clip.top-1 || r.bottom>clip.bottom+1))) return 'clipped';
+      const clips=value=>value!=='visible' && (!full || !/^(auto|scroll)$/.test(value));
+      if ((clips(style.overflowX) && (r.left<clip.left-1 || r.right>clip.right+1)) ||
+          (clips(style.overflowY) && (r.top<clip.top-1 || r.bottom>clip.bottom+1))) return 'clipped';
     }
     if (!priceContainer.contains(note)) return 'containerMissing';
     if (priceContainer !== host) {
@@ -627,8 +864,10 @@
       });
       rows.push({area:['creatorhome-carousel','storeitems-carousel','discounts-and-events'].includes(feature)?feature:kind,
         value,currency:offerCurrency(el),role:resolved.uncertain?'uncertain':resolved.previous?'previous':'current',
-        result:seen?.result ?? 'notDetected',note:s?.notes.get(el)?.isConnected===true,
-        batchId:!s?.pending ? seen?.id ?? null : null,fallback:seen?.fallback ?? null,classes:classes(el),rect:dimensions(box(el)),
+        structure:seen?.structure,direction:seen?.direction,
+        defaultDirection:seen?.structure==='unknown',result:seen?.result ?? 'notDetected',note:s?.notes.get(el)?.isConnected===true,
+        noteInView:s?.notes.get(el)?.isConnected===true && visibility(s.notes.get(el),cache)==='visible',
+        batchId:!s?.pending && !s?.full ? seen?.id ?? null : null,fallback:seen?.fallback ?? null,classes:classes(el),rect:dimensions(box(el)),
         visibility:"visible",decoration:css.textDecorationLine,pseudo});
       if (rows.length>=48) break;
     }
@@ -640,31 +879,36 @@
 
   return {
     tracePrices,
-    inspect(revision,old,wait) {
-      const result=inspect(revision,old);
+    inspect(revision,old,wait,mode) {
+      const full=mode==='true';
+      const result=inspect(revision,old,full);
       if (result.state!=='unchanged' || wait!=='true') return result;
       const s=window[slot];
       return new Promise(resolve => {
         const finish=() => {
           clearTimeout(timer);
           s.wake=null;
-          resolve(window[slot]===s ? inspect(revision,old) : {state:'page_changed'});
+          resolve(window[slot]===s ? inspect(revision,old,full) : {state:'page_changed'});
         };
         const timer=setTimeout(finish,450);
         s.wake=() => {clearTimeout(timer);s.wake=null;setTimeout(finish,60);};
       });
     },
-    insert(doc,json,place,size,color) {
+    insert(doc,json,place,size,color,ticket) {
       if (!allowed()) return {state:'unsupported_page'};
       const s=window[slot];
       if (!s || s.doc!==doc || s.url!==pageKey() || s.body!==document.body) return {state:'page_changed'};
-      const counts={converted:0,inserted:0,shown:0,hidden:0,clipped:0,overlap:0,removed:0,changed:0,updated:0,containerMissing:0,insertFailed:0};
+      if (s.full && (!s.ticket || s.ticket!==ticket)) return {state:'page_changed'};
+      const counts={visible:0,created:0,converted:0,inserted:0,shown:0,hidden:0,clipped:0,overlap:0,removed:0,changed:0,updated:0,containerMissing:0,insertFailed:0};
       const active=new Map();
-      const rows=JSON.parse(json).sort((a,b)=>a.previous-b.previous);
+      const rows=JSON.parse(json);
+      if (s.full) rows.push(...s.reuse);
+      rows.sort((a,b)=>a.previous-b.previous);
       counts.converted=rows.length;
       for (const {id,value,label} of rows) {
         const source=s.nodes.get(id);
         if (!source) {counts.changed++;continue;}
+        if (s.full && source.stale) {counts.changed++;continue;}
         if ((source.previous && !s.includeOld) || source.value!==value ||
             !source.el.isConnected || priceText(source.el)!==value || offerCurrency(source.el)!==source.currency) {
           s.results.get(source.el).result='changed';
@@ -690,6 +934,9 @@
             note=document.createElement('span'); note.dataset.konlyutPriceV1='1';
             if (after) after.after(note); else host.append(note);
             s.notes.set(el,note);
+            s.hosts.set(el,host);
+            counts.created++;
+            if (s.full) s.sources.set(note,el);
           }
           counts.inserted++;
           if (!host.hasAttribute('data-konlyut-price-host')) {
@@ -699,29 +946,48 @@
           note.dataset.expected=value;
           note.dataset.konlyutPrevious=String(previous);
           note.toggleAttribute('data-konlyut-separate-strike',!!separateStrike);
-          note.dataset.konlyutPlacement=place==='below'?'below':'beside';
+          let direction=place;
+          if (place==='auto') {
+            const structure=priceStructure(el);
+            s.results.get(el).structure=structure;
+            direction=structure==='search' || structure==='column' ? 'below':'beside';
+          }
+          note.dataset.konlyutPlacement=direction==='below'?'below':'beside';
           note.style.color=/^#[0-9a-f]{6}$/i.test(color)?color:'#FFFFFF';
           note.style.fontSize=({small:11,medium:13,large:15}[size]||11)+'px';
           note.style.textDecoration=previous?'line-through':'none';
           if (note.textContent!==label) {note.textContent=label;counts.updated++;}
+          if (s.full) s.results.get(el).label=label;
           active.set(el,{note,host,container});
         } catch {
           s.results.get(el).result='insertFailed';
           counts.insertFailed++;
         }
       }
-      for (const [el] of s.notes) if (!active.has(el)) {removeNote(s,el);counts.removed++;}
+      const touched=s.full ? Array.from(s.nodes.values(),source=>source.el) : s.notes.keys();
+      for (const el of touched) if (!active.has(el) && s.notes.has(el)) {removeNote(s,el);counts.removed++;}
       for (const [el,{note,host,container}] of active) {
-        let reason=placementState(note,host,container);
+        let reason=placementState(note,host,container,s.full);
         if ((reason==='clipped' || reason==='overlap') && note.dataset.konlyutPlacement==='beside') {
           note.dataset.konlyutPlacement='below';
-          reason=placementState(note,host,container);
+          reason=placementState(note,host,container,s.full);
         }
+        s.results.get(el).direction=note.dataset.konlyutPlacement;
         s.results.get(el).result=reason || 'shown';
         if (reason) {counts[reason]++;removeNote(s,el);counts.removed++;}
-        else counts.shown++;
+        else {counts.shown++;if (!offscreen(box(note))) counts.visible++;}
       }
       s.pending=false;
+      s.observer.takeRecords(); // only our synchronous writes
+      if (s.full) {
+        s.ticket=null;
+        for (const source of s.nodes.values()) if (!source.stale)
+          s.results.get(source.el).done=true;
+        s.nodes.clear();
+        s.reuse=[];
+        counts.more=!!(s.queue.size || s.index.size || s.reindex.size || s.dirty);
+        if (!counts.more) s.refreshLayout=false;
+      }
       return {state:'processed',...counts};
     },
     remove() {

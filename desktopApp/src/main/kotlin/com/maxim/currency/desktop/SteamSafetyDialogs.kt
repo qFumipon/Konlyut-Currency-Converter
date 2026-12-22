@@ -4,10 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,20 +16,23 @@ import com.maxim.currency.desktop.steam.SteamStopState
 private fun tr(russian: Boolean, ru: String, en: String) = if (russian) ru else en
 
 internal fun steamStillDebugging(russian: Boolean) = tr(russian,
-    "Steam продолжает работать в режиме отладки. Для прекращения этого режима полностью закройте Steam и запустите его обычным способом.",
-    "Steam is still running in debug mode. To end debugging, exit Steam completely and start it normally.")
+    "Steam продолжает работать в режиме отладки. Чтобы завершить этот режим, полностью закройте Steam. Пока интеграция включена, Konlyut может восстановить отладку при следующем запуске Steam.",
+    "Steam is still running in debug mode. Fully exit Steam to end debugging. While integration is enabled, Konlyut may restore debugging the next time Steam starts.")
 
 @Composable internal fun SteamRiskDialog(russian: Boolean, initialCloseSteam: Boolean, dismiss: () -> Unit,
     accept: ((Boolean) -> Unit)? = null) {
     var closeSteam by remember { mutableStateOf(initialCloseSteam) }
     fun t(ru: String, en: String) = tr(russian, ru, en)
-    AlertDialog(onDismissRequest = dismiss,
+    DesktopDialog(onDismissRequest = dismiss,
         title = { Text(t("Безопасность Steam-интеграции", "Steam integration security")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(t(
                     "Для отображения пересчитанных цен Konlyut использует специальный режим отладки Steam. Другие программы на компьютере потенциально могут получить доступ к этому интерфейсу. Это создаёт риск для аккаунта.",
                     "Konlyut uses Steam's debug mode to display converted prices. Other programs on this computer may be able to access the debugger, which poses a risk to your account."))
+                Text(t(
+                    "При включённой интеграции Konlyut может автоматически перезапустить работающий Steam в режиме отладки после входа в аккаунт. Закрытый Steam не запускается.",
+                    "When integration is enabled, Konlyut may automatically restart a running Steam client in debug mode after sign-in. It will not open a closed client."))
                 Text(t(
                     "Konlyut не собирает данные аккаунта, пароли и платёжную информацию и не вмешивается в работу игр и античитов.",
                     "Konlyut does not collect account details, passwords or payment information or interfere with games and anti-cheat software."))
@@ -45,11 +46,11 @@ internal fun steamStillDebugging(russian: Boolean) = tr(russian,
                 }
             }
         },
-        confirmButton = { TextButton({ if (accept == null) dismiss() else accept(closeSteam) }) {
+        confirmButton = { DesktopButton({ if (accept == null) dismiss() else accept(closeSteam) }, primary = true) {
             Text(if (accept == null) t("Понятно", "OK") else t("Понимаю риски, включить", "Accept risks and enable"))
         } },
         dismissButton = if (accept == null) null else ({
-            TextButton(dismiss) { Text(t("Отмена", "Cancel")) }
+            DesktopButton(dismiss) { Text(t("Отмена", "Cancel")) }
         }))
 }
 
@@ -77,26 +78,24 @@ internal fun steamStillDebugging(russian: Boolean) = tr(russian,
         t("Если Steam остался в режиме отладки, штатно закройте его и запустите обычным способом.",
             "If Steam is still in debug mode, exit it normally and start it again without debugging.")
     else steamStillDebugging(russian)
-    AlertDialog(onDismissRequest = cancel,
+    DesktopDialog(onDismissRequest = cancel,
         title = { Text(t("Отладочный сеанс Steam", "Steam debug session")) },
         text = {
             val saveError = if (saveFailed) t("Не удалось сохранить настройку напоминания.",
                 "Could not save the reminder setting.") else ""
-            Text(listOf(reason, debugWarning, saveError).filter(String::isNotEmpty).joinToString("\n\n"))
+            Text(listOf(reason, debugWarning, saveError).filter(String::isNotEmpty).joinToString("\n\n"), Modifier.verticalScroll(rememberScrollState()))
         },
         confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                if (canStop) TextButton(confirm) { Text(if (onExit) t("Закрыть Steam и выйти", "Close Steam and exit")
+                if (canStop) DesktopButton(confirm, guarded = true) { Text(if (onExit) t("Закрыть Steam и выйти", "Close Steam and exit")
                     else t("Закрыть Steam", "Close Steam")) }
-                TextButton(leaveRunning) { Text(if (onExit) t("Выйти только из Konlyut", "Exit Konlyut only")
+                DesktopButton(leaveRunning, primary = true) { Text(if (onExit) t("Выйти только из Konlyut", "Exit Konlyut only")
                     else t("Оставить Steam запущенным", "Leave Steam running")) }
                 if (onExit && error == null && plan?.state == SteamStopState.LEAVE_RUNNING) {
-                    TextButton({ saveFailed = !disableReminderAndExit() }) {
+                    DesktopButton({ saveFailed = !disableReminderAndExit() }) {
                         Text(t("Больше не упоминать", "Don't remind me again"))
                     }
                 }
-                if (onExit) TextButton(cancel) { Text(t("Отменить выход", "Cancel exit")) }
-            }
+                if (onExit) DesktopButton(cancel) { Text(t("Отменить выход", "Cancel exit")) }
         })
 }
 

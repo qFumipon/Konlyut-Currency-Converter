@@ -221,9 +221,11 @@ class SteamExperimentTest {
 
     @Test fun steamColorAndPlacementKeepSavedPreferences() {
         val supported = setOf("RUB", "KZT")
-        assertTrue(SteamPreferences.decode(null,supported).beside)
+        assertEquals(PricePlacement.AUTO,SteamPreferences.decode(null,supported).placement)
+        assertEquals(PricePlacement.BESIDE,SteamPreferences.decode("""{"beside":true}""",supported).placement)
+        assertEquals(PricePlacement.AUTO,SteamPreferences.decode("""{"beside":"invalid"}""",supported).placement)
         val old = SteamPreferences.decode("""{"auto":true,"beside":false,"target":"KZT","size":"medium"}""",supported)
-        assertFalse(old.beside)
+        assertEquals(PricePlacement.BELOW,old.placement)
         assertEquals("#FFFFFF",old.priceColor)
         val custom=old.copy(priceColor="#C0FFEE")
         assertEquals(custom,SteamPreferences.decode(custom.encode(),supported))

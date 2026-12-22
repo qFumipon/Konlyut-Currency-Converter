@@ -13,7 +13,7 @@ internal fun escapeAction(screen: Screen, capturingShortcut: Boolean, dialogOpen
     capturingShortcut -> EscapeAction.CANCEL_SHORTCUT
     dialogOpen -> EscapeAction.DISMISS_DIALOG
     screen == Screen.HOME -> EscapeAction.NONE
-    screen == Screen.APPEARANCE && editorOpen -> EscapeAction.EDITOR_BACK
+    screen == Screen.SETTINGS && editorOpen -> EscapeAction.EDITOR_BACK
     screen == Screen.SETTINGS -> EscapeAction.BACK_HOME
     else -> EscapeAction.BACK_TO_SETTINGS
 }

@@ -46,10 +46,16 @@ class SteamAutomaticTest {
         var inspections = 0
         var insertions = 0
         var labels = listOf<String>()
+        var placement = ""
         var color = ""
         var path = "/search/"
         var disconnected = 0
         var nextInspect: String? = null
+        var nextPlacement: JsonObject? = null
+        var afterInspect: () -> Unit = {}
+        var inspection = emptyList<String>()
+        var ticket = ""
+        var more = false
         val traceSettings = mutableListOf<String>()
         override fun disconnect() { disconnected++ }
         val page get() = SteamTarget(URI("https://store.steampowered.com$path"),
@@ -61,16 +67,19 @@ class SteamAutomaticTest {
         override fun evaluate(target: SteamTarget, action: String, arguments: List<String>): JsonObject {
             assertEquals(page,target)
             return when(action) {
-                "inspect" -> { inspections++; java.util.UUID.fromString(arguments[0]); JsonParser.parseString(nextInspect ?: """{"state":"batch","doc":"doc","items":[
+                "inspect" -> { inspections++; inspection=arguments; afterInspect()
+                    java.util.UUID.fromString(arguments[0]); JsonParser.parseString(nextInspect ?: """{"state":"batch","doc":"doc","items":[
                     {"id":"1","value":"500 ₸"},{"id":"2","value":"1 USD"},{"id":"3","value":"100 RUB"},
                     {"id":"4","value":"10–20 EUR"},{"id":"5","value":"$59.99"},
                     {"id":"6","value":"10 899,00₸"},{"id":"7","value":"5 084,00₸"},{"id":"8","value":"18 179,00₸"},
                     {"id":"9","value":"25 000,00₸"},{"id":"10","value":"3 999₸ / мес."}]}""").asJsonObject }
                 "insert" -> {
                     insertions++
+                    ticket = arguments.getOrNull(5).orEmpty()
                     color = arguments[4]
+                    placement = arguments[2]
                     labels = JsonParser.parseString(arguments[1]).asJsonArray.map { it.asJsonObject["label"].asString }
-                    JsonObject().apply { addProperty("state","processed");addProperty("shown",labels.size) }
+                    nextPlacement ?: JsonObject().apply { addProperty("state","processed");addProperty("shown",labels.size);addProperty("more",more) }
                 }
                 "remove" -> JsonObject().apply { removed++;addProperty("state","removed") }
                 "tracePrices" -> JsonObject().apply {
@@ -107,6 +116,134 @@ class SteamAutomaticTest {
         }) { 1790000100 }
         val app=SteamExperiment(controller,storage,link,host,0, formatLocale = Locale.forLanguageTag("ru-RU"))
         try {test(app,host,link,controller)} finally {app.close();controller.close()}
+    }
+
+    @Test fun dlcRowsUseExistingCurrenciesAndDiagnostics() = setup(cached=true) { app,host,link ->
+        host.live=true
+        link.state="connected"
+        link.path="/dlc/987654321/Other_Game/"
+        app.acceptWarning(true)
+        app.configure(app.preferences.copy(target="KZT",previous=true,placement=PricePlacement.AUTO))
+        link.nextInspect="""{"state":"batch","doc":"doc","kind":"dlc","scriptBuild":"4.18","items":[
+            {"id":"0","value":"125 руб."},{"id":"1","value":"1 USD"},{"id":"2","value":"2 USD","previous":true},
+            {"id":"3","value":"10,50€"}]}"""
+        val detail=app.cycle().detail
+        assertTrue(detail,detail.contains("kind=dlc") && detail.contains("converted=4 visible=4"))
+        assertFalse(detail.contains("Other_Game"))
+        assertEquals(4,link.labels.distinct().size)
+        assertEquals("auto",link.placement)
+        assertEquals(0,host.launches)
+    }
+
+    @Test fun placementAndFontReuseAmountsWithoutRestart() = setup(cached=true) { app,host,link ->
+        app.acceptWarning(true)
+        host.live=true
+        link.state="connected"
+        app.setTarget("KZT")
+        link.nextInspect="""{"state":"batch","doc":"doc","kind":"search","items":[
+            {"id":"0","value":"1 USD"},{"id":"1","value":"2 USD"}]}"""
+        app.cycle()
+        val before=link.labels
+        for (mode in listOf(PricePlacement.BELOW,PricePlacement.BESIDE,PricePlacement.AUTO)) {
+            app.configure(app.preferences.copy(placement=mode,size="medium"))
+            assertTrue(app.renderPrices()!!.detail.contains("cacheHits=2"))
+            assertEquals(mode.wire,link.placement)
+            assertEquals(before,link.labels)
+        }
+        assertEquals(0,host.launches)
+    }
+
+    @Test fun priceDiagnosticsAggregateAcrossBatchesWithoutSourceOrDocument() {
+        val storage=DesktopStorage(folder.root.toPath())
+        val controller=DesktopController(storage, DesktopRateTransport { error("Offline") })
+        val link=Link().apply { state="connected"; more=true }
+        val host=Host().apply { live=true }
+        val app=SteamExperiment(controller,storage,link,host,recoveryLog=SteamRecoveryLog(storage.directory))
+        try {
+            app.acceptWarning(true)
+            app.configure(app.preferences.copy(fullPage=true))
+            link.nextInspect="""{"state":"batch","doc":"PRIVATE_DOC","reason":"document","items":[{"id":"0","value":"PRIVATE_TEXT"}]}"""
+            assertTrue(app.cycle().morePrices)
+            link.more=false
+            link.nextInspect="""{"state":"batch","doc":"PRIVATE_DOC","reason":"continuation","items":[]}"""
+            assertFalse(app.renderPrices()!!.morePrices)
+        } finally {app.close();controller.close()}
+        val lines=java.nio.file.Files.readAllLines(storage.directory.resolve("steam-recovery.log"))
+        assertFalse(lines.any { it.contains("PRIVATE_") })
+        val events=lines.map { JsonParser.parseString(it).asJsonObject }
+        val summary=events.single { it["category"].asString=="price_scan" }
+        assertEquals(4,summary["cdpOps"].asInt)
+        assertEquals(1,summary["found"].asInt)
+        assertEquals(1,summary["skipped"].asInt)
+        assertTrue(events.any { it["category"].asString=="price_mode" && it["reason"].asString=="full" })
+    }
+
+    @Test fun fullPageDefaultsOnWithoutEnablingIntegration() {
+        val codes=setOf("KZT","USD")
+        for (prefs in listOf(SteamPreferences(), SteamPreferences.decode(null,codes), SteamPreferences.decode("{}",codes))) {
+            assertTrue(prefs.fullPage)
+            assertFalse(prefs.enabled)
+            assertFalse(prefs.active)
+            assertEquals(PricePlacement.AUTO, prefs.placement)
+            assertEquals("auto", JsonParser.parseString(prefs.encode()).asJsonObject["placement"].asString)
+        }
+        val old=SteamPreferences.decode("""{"target":"KZT","previous":true,"shortcutEnabled":true}""",codes)
+        assertTrue(old.fullPage)
+        assertTrue(old.previous && old.shortcutEnabled)
+        assertEquals("KZT",old.target)
+        assertEquals(old, SteamPreferences.decode(old.encode(),codes))
+    }
+
+    @Test fun explicitFullPageChoiceSurvivesReload() {
+        val codes=setOf("KZT","USD")
+        val saved=SteamPreferences.decode("""{"fullPage":false,"placement":"beside"}""",codes)
+        assertFalse(saved.fullPage)
+        assertEquals(PricePlacement.BESIDE,saved.placement)
+        for (full in listOf(false,true)) {
+            val prefs=saved.copy(fullPage=full)
+            assertEquals(prefs, SteamPreferences.decode(prefs.encode(),codes))
+        }
+    }
+
+    @Test fun livePriceModeKeepsSessionAndRejectsLateBatch() = withRates(true) { app,host,link,controller ->
+        app.configure(app.preferences.copy(fullPage=false))
+        app.acceptWarning(true)
+        host.live=true
+        link.state="connected"
+        app.setTarget("KZT")
+        link.nextInspect="""{"state":"batch","doc":"doc","ticket":"batch1","items":[{"id":"0","value":"1 USD"}]}"""
+        link.more=true
+        assertFalse(app.cycle().morePrices)
+        assertEquals("false",link.inspection[3])
+        val revision=link.inspection.first()
+        app.configure(app.preferences.copy(fullPage=true))
+        assertTrue(app.renderPrices()!!.morePrices)
+        assertEquals("true",link.inspection[3])
+        assertNotEquals(revision,link.inspection.first())
+        assertEquals("batch1",link.ticket)
+        assertEquals(listOf("≈ 500 ₸"),link.labels)
+        val before=link.insertions
+        link.afterInspect={
+            app.configure(app.preferences.copy(fullPage=false))
+            app.configure(app.preferences.copy(fullPage=true))
+        }
+        app.renderPrices()
+        assertEquals(before, link.insertions)
+        link.afterInspect={}
+        runBlocking { controller.refresh(force=true) }
+        link.more=false
+        assertFalse(app.renderPrices()!!.morePrices)
+        assertEquals(listOf("≈ 625 ₸"),link.labels)
+        app.setTarget("RUB")
+        app.renderPrices()
+        assertTrue(link.labels.single().contains("90"))
+        app.togglePrices()
+        assertEquals("prices_hidden",app.cycle().state)
+        app.togglePrices()
+        app.configure(app.preferences.copy(fullPage=false))
+        assertEquals("connected",app.cycle().state)
+        assertEquals("false",link.inspection[3])
+        assertEquals(0,host.launches)
     }
 
     @Test fun visibilityShortcutDoesNotEnableIntegrationOrProcessHiddenPrices() = withRates(cached=true) { app, host, link, controller ->
@@ -150,17 +287,12 @@ class SteamAutomaticTest {
         assertTrue(link.disconnected > disconnected)
     }
 
-    @Test fun shortcutPreferencesAndPreviewSourceRoundTrip() {
+    @Test fun shortcutPreferencesRoundTrip() {
         val supported = setOf("RUB", "KZT", "USD", "EUR", "GBP")
         val stored = SteamPreferences(true, "KZT", shortcutEnabled=true, shortcut="Ctrl+Shift+F8")
         assertEquals(stored, SteamPreferences.decode(stored.encode(), supported))
         assertEquals(DEFAULT_STEAM_SHORTCUT, SteamPreferences.decode("""{"shortcut":"bad"}""", supported).shortcut)
         assertFalse(SteamPreferences.decode("""{"auto":true}""", supported).shortcutEnabled)
-        for (target in supported) {
-            val (source, rate) = steamPreviewRate(target)
-            assertNotEquals(target, source)
-            assertTrue(rate.signum() > 0)
-        }
     }
 
     @Test fun legacySteamShortcutMigratesOnlyWhenTheReplacementIsAvailable() {
@@ -226,6 +358,33 @@ class SteamAutomaticTest {
         assertEquals(1,c.removed);assertEquals(0,h.launches)
     }
 
+    @Test fun separatesViewportFromRetainedAndPreservesFailureOnIdle() = setup(true) { app,h,c ->
+        h.live=true
+        c.state="connected"
+        app.acceptWarning(true)
+        app.configure(app.preferences.copy(fullPage=true))
+        val batch="""{"state":"batch","doc":"app","kind":"app","reason":"resize","scriptBuild":"4.18",
+            "items":[{"id":"1","value":"500 ₸"}]}"""
+        c.nextInspect=batch
+        c.nextPlacement=JsonParser.parseString("""{"state":"processed","shown":0,"visible":0,
+            "created":1,"inserted":1,"removed":1,"overlap":1,"raw":"PRIVATE_FIXTURE"}""").asJsonObject
+        val failed=app.cycle().detail
+        assertTrue(failed.contains("reason=resize script=4.18"))
+        assertTrue(failed.contains("placement.overlap=1"))
+        assertTrue(failed.contains("placement.removed=1"))
+        assertFalse(failed.contains("PRIVATE_FIXTURE"))
+        c.nextInspect="""{"state":"unchanged","doc":"app","kind":"app","reason":"unchanged"}"""
+        val idle=app.cycle().detail
+        assertTrue(idle.contains("placement.retained=0"))
+        assertEquals(1,c.insertions)
+        c.nextInspect=batch
+        c.nextPlacement=JsonParser.parseString("""{"state":"processed","shown":1,"created":1,"visible":0,"updated":1}""").asJsonObject
+        val offscreen=app.cycle().detail
+        assertTrue(offscreen.contains("converted=1 visible=0"))
+        assertTrue(offscreen.contains("placement.retained=1"))
+        assertTrue(offscreen.contains("placement.created=1 placement.updated=1"))
+    }
+
     @Test fun navigationSeparatesPageDiagnosticsAndKeepsConnection() = setup(true) { app,h,c ->
         h.live = true
         c.state = "connected"
@@ -279,7 +438,7 @@ class SteamAutomaticTest {
         assertEquals(1,c.labels.size)
         val current=c.labels.single()
 
-        app.configure(app.preferences.copy(previous=true, beside=false))
+        app.configure(app.preferences.copy(previous=true, placement=PricePlacement.BELOW))
         assertTrue(app.cycle().detail.contains("cacheHits=1"))
         assertEquals(2,c.labels.size)
         assertEquals(current,c.labels.first())
@@ -342,7 +501,7 @@ class SteamAutomaticTest {
         assertTrue(c.labels.last().endsWith("/ мес."))
         assertEquals("#FFFFFF",c.color)
         assertTrue(first.detail.contains("sameCurrency=1"))
-        app.configure(app.preferences.copy(source="USD",beside=true,previous=true,size="large",priceColor="#FFEECC"))
+        app.configure(app.preferences.copy(source="USD",placement=PricePlacement.BESIDE,previous=true,size="large",priceColor="#FFEECC"))
         assertEquals("connected",app.cycle().state)
         assertEquals(9,c.labels.size)
         assertEquals("#FFEECC",c.color)

@@ -4,6 +4,8 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
 
+internal const val STEAM_PRICE_SCRIPT = "4.18"
+
 private val traceWord = Regex("[A-Za-z0-9_-]{1,48}")
 private val tracePrice = Regex("""[\p{L}\p{Sc}\d .,/'’\u00A0\u202F–—-]{1,96}""")
 private val cssValue = Regex("""(?:auto|none|static|relative|absolute|fixed|sticky|line-through|underline|overline|-?\d+(?:\.\d+)?(?:px|%)?)""")
@@ -24,7 +26,7 @@ internal fun sanitizedTrace(raw: JsonObject): JsonObject {
     }
     val result = JsonObject()
     result.words(raw, "state", "kind", "doc")
-    result.copyScalar(raw, "scriptBuild") { it.isString && it.asString == "4.10.1" }
+    result.copyScalar(raw, "scriptBuild") { it.isString && it.asString == STEAM_PRICE_SCRIPT }
     result.flags(raw, "active", "previous", "runningPrevious")
     result.counts(raw, "legacyPresent", "retired")
     if (!raw.has("rows")) return result
@@ -38,7 +40,11 @@ internal fun sanitizedTrace(raw: JsonObject): JsonObject {
         row.words(source, "area", "role", "result", "visibility", "decoration")
         row.copyScalar(source, "currency") { it.isString && it.asString.matches(Regex("[A-Z]{3}")) }
         row.copyScalar(source, "batchId") { it.asString.toIntOrNull() in 0..199 }
-        row.flags(source, "note", "fallback")
+        row.flags(source, "note", "noteInView", "fallback", "defaultDirection")
+        row.copyScalar(source, "structure") {
+            it.isString && it.asString in setOf("search", "column", "dlc", "purchase", "tab", "card", "unknown")
+        }
+        row.copyScalar(source, "direction") { it.isString && it.asString in setOf("beside", "below") }
         source.getAsJsonArray("rect")?.takeIf { it.size() == 4 && it.all { v ->
             v.isJsonPrimitive && v.asJsonPrimitive.isNumber && v.asString.toIntOrNull() != null
         } }?.let { row.add("rect", it) }

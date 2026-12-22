@@ -20,7 +20,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-val productVersion = providers.gradleProperty("konlyut.productVersion")
+val productVersion = providers.fileContents(layout.projectDirectory.file("version.txt")).asText.map { it.trim() }
 tasks.processResources {
     inputs.property("productVersion", productVersion)
     filesMatching("konlyut-version.txt") { expand("productVersion" to productVersion.get()) }
@@ -32,7 +32,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.AppImage)
             packageName = "Konlyut"
-            packageVersion = providers.gradleProperty("konlyut.productVersion").get()
+            packageVersion = productVersion.get()
             description = "Konlyut Currency Converter"
             vendor = "Konlyut"
             modules("java.net.http", "java.desktop", "java.logging", "java.naming", "jdk.crypto.ec")
